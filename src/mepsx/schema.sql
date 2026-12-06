@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS coding_meta (
   codebook_version TEXT,
   coded_at TEXT,
   temperature REAL,
+  reasoning_effort TEXT,
   confidence INTEGER,
   justification TEXT,
   rt INTEGER,

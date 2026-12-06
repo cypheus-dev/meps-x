@@ -92,15 +92,17 @@ records to that shape (`parse_api_page` converts a raw v2 response). Shipped sou
   codebook ([`examples/codebook_v1.1.md`](examples/codebook_v1.1.md)): stance toward the EU (Kopecký & Mudde /
   Szczerbiak & Taggart), target of critique (Vasilopoulou), frame, direction of integration, Polexit discourse
   function, blame, and target-dependent sentiment toward the EU and toward Russia. Chapter 10 of the prose
-  file is explicitly not in force.
+  file is explicitly not in force. Blame is capped at three labels, matching the three `Wina` columns on
+  the pilot hand sheet.
 
 ## LLM coder (xAI / Grok)
 
 `mepsx code` (also installed as `meps-x`) sends posts to Grok and writes a codings CSV in the same columns
 the agreement step already imports. The prose codebook and the YAML label set are both read from files;
-the label lists are not hard-coded. Temperature is fixed at 0. Each row stores the model id returned by
-the API, the codebook sha256, the prompt version and a UTC timestamp. Successful calls are cached under
-`data/xai_cache/` (git-ignored), so a re-run does not call the API again.
+the label lists are not hard-coded. Temperature is fixed at 0 and `reasoning_effort` is sent as `high`
+(the grok-4.7 default; reasoning stays on). Each row stores the model id returned by the API, the codebook
+sha256, prompt version `2` and a UTC timestamp. Successful calls are cached under `data/xai_cache/`
+(git-ignored). The cache key includes the batch size, so a coding made at another batch size is not reused.
 
 ```bash
 export XAI_API_KEY=...          # https://console.x.ai  — put it in .env, never commit it
@@ -125,12 +127,18 @@ mepsx coding agree exports/coding/coding_sheet.xlsx --coder xai \
 
 `--codebook-text` defaults to the YAML path with a `.md` suffix when that file exists. The CSV plugs into
 `coding import`: one column per dimension (multi-label values joined with `;`), plus `confidence`,
-`justification`, `rt` and the reproducibility fields. `coding agree` then reports Cohen's kappa,
-Krippendorff's alpha, per-class F1 and writes `agreement_report_disagreements.csv`.
+`justification`, `rt` and the reproducibility fields. An empty cell deletes that label for the post
+and coder. A column left out of the file leaves the stored label unchanged. A new model id is stored
+only when every label that remains had its column in the file, so a previous run's label is not
+attributed to the new model. `coding agree` then reports Cohen's kappa, Krippendorff's alpha,
+per-class F1 and writes `agreement_report_disagreements.csv`.
 
-From the input file, only `post_id`, `text`, `referenced_text` and `referenced_type` are sent (plus the
-codebook itself, as the system message). A party or MEP name in the CSV is ignored, matching the codebook
-rule that party is for analysis, not for coding.
+From the input file, the request carries `text`, `referenced_text` and `referenced_type`, plus an opaque
+index in place of `post_id`. The real id is mapped back locally after the response. A party or MEP name
+in the CSV is ignored, matching the codebook rule that party is for analysis, not for coding. Chapter 10
+of the prose codebook (rules marked as not yet in force) is omitted from the prompt; the sha256 stored
+with the coding is still of the full files. Status URLs that are part of the post text are sent, because
+they belong to the utterance a human coder sees.
 
 **Cost.** The default model is `grok-4.7` on `https://api.x.ai/v1/chat/completions` (structured
 `json_schema` output). Short-context global list prices used by `--dry-run` are **$2.00 / 1M input tokens
@@ -142,11 +150,23 @@ Override prices with `--input-usd-per-mtok` and `--output-usd-per-mtok`. This is
 quote; check current prices before a large run. Batching sends the codebook once per request, which lowers
 input cost and can hurt coding quality — the default batch size is 1.
 
+**Which agreement path.** `mepsx coding agree` on a sheet from `mepsx coding sheet` is the canonical
+metric for this release: slug labels, long-format `codings`, every paired post, `(none)` where a single
+label is missing, frames and blame compared as sets. The pilot hand sheet (`Kodowanie`, Polish display
+labels, `Wina 1`–`Wina 3`) is read with `mepsx coding agree --sheet-format owner`. `mepsx coding
+export-owner` writes the wide SQLite table the private `agreement.py` reads (default coder
+`model_v1_1`). That script scores Polexit function on posts where someone coded it, scores direction of
+integration where both coders filled it, and also scores the first-listed frame and the first-listed
+blame. Quote one path with the result; the two sets of figures describe different samples.
+
 **Methodological caveat.** An LLM coder has to be validated against human coding before its labels are
 used as a measure. Run the agreement step (kappa, alpha, per-class F1, and the disagreement list) and
-adjudicate disagreements. Do not treat model output as ground truth. Temperature 0 and the cache make a
-re-run reproducible; they do not make the coder valid. Keep the human sheet blind (`coding sheet` never
-writes model labels into it). Report the model id, codebook hash and prompt version with any result.
+adjudicate disagreements. Do not treat model output as ground truth. Temperature 0, `reasoning_effort`
+high and the cache make a re-run repeatable; they do not make the coder valid, and reasoning models can
+still vary. Grok has been trained on X, so a public post can still be recognisable from its text. Keep
+the human sheet blind (`coding sheet` never writes model labels into it). Report the model id, codebook
+hash, prompt version and reasoning effort with any result. Prefer `--batch-size 1` (the default) for a
+coding you will compare with humans: the cache does not record which other posts shared the request.
 
 ## Architecture
 
@@ -158,6 +178,7 @@ src/mepsx/
   collect.py   handles, page ingestion (author check), backfill (until_id cursor), incremental, ID export
   topics.py    dictionary tagging;  summary.py  shares by party/group/month as of post date
   coding.py    codebook, stratified sampling, blind XLSX sheet, codings table, kappa/alpha/F1 report
+  owner_sheet.py Polish 'Kodowanie' sheet and the wide table for the private agreement script
   coders/xai.py  Grok coder: codebook files, JSON schema, cache, retries, dry-run cost estimate
   schema.sql   meps, mep_ep_groups, posts, fetch_state/log, post_topics, codings, coding_meta
   cli.py       `mepsx` / `meps-x` entry point (`code`, `coding agree`, ...)

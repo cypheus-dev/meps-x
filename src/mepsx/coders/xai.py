@@ -11,8 +11,17 @@ the labels as a measure.
 
 API: ``POST {XAI_API_BASE}/chat/completions`` (default ``https://api.x.ai/v1``),
 ``response_format.type = json_schema``. Docs checked 2026-12-06; default model
-``grok-4.7``. Temperature is fixed at 0. Reasoning models can still vary, and
-their reasoning tokens are billed as output — use ``--dry-run`` before a batch.
+``grok-4.7``. Temperature is fixed at 0. The reasoning page (updated 2026-11-25)
+rejects ``presence_penalty``, ``frequency_penalty`` and ``stop`` on this endpoint;
+it does not list temperature among the rejected fields. ``reasoning_effort`` is
+sent as ``high`` (the grok-4.7 default) and stored with the coding. Reasoning
+still varies, and reasoning tokens are billed as output — use ``--dry-run``
+before a batch.
+
+The user message carries opaque post indices, not platform ids. A trailing
+codebook chapter whose heading says the rules are not yet in force (chapter 10
+of the pilot codebook) is left out of the prompt. The stored sha256 is of the
+full files.
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,12 +46,15 @@ from ..config import ConfigError
 
 log = logging.getLogger("mepsx.coders.xai")
 
-#: Bump when ``SYSTEM_INSTRUCTIONS`` changes. Stored with every coding.
-PROMPT_VERSION = "1"
+#: Bump when the text the model sees changes (instructions or how the prompt is built).
+PROMPT_VERSION = "2"
 #: Default xAI model id (https://docs.x.ai/developers/models/grok-4.7). Override with --model / XAI_MODEL.
 DEFAULT_MODEL = "grok-4.7"
 DEFAULT_BASE_URL = "https://api.x.ai/v1"
 TEMPERATURE = 0
+# Chat Completions field. grok-4.7 always reasons; this does not turn that off.
+# https://docs.x.ai/developers/model-capabilities/text/reasoning (2026-11-25).
+REASONING_EFFORT = "high"
 # Short-context (<200k) global list prices, USD per 1M tokens.
 # Source: https://docs.x.ai/developers/pricing (page updated 2026-11-25; grok-4.7 page 2026-11-30).
 # Long-context and the US regional endpoint (us.api.x.ai) cost more; this table does not apply there.
@@ -71,11 +84,14 @@ codebook says a pure repost is coded from the forwarded text (then set rt to 1).
 Otherwise set rt to 0.
 
 Return JSON that matches the response schema: one object per input post, in any
-order, echoing post_id exactly. Use only labels listed in the schema (codebook
-slugs, not display names). Where the schema allows null, return null when the
-dimension does not apply; do not invent a label. justification is one short
-sentence, in the language of the codebook, stating why the labels were chosen.
-confidence is an integer from 1 to 3 as defined in the codebook.
+order, echoing post_id exactly. The post_id values in the user message are
+opaque indices for that request, not platform identifiers and not URLs. Echo
+those indices exactly. Do not replace one with a status id, a URL, or a post
+you recognise. Use only labels listed in the schema (codebook slugs, not
+display names). Where the schema allows null, return null when the dimension
+does not apply; do not invent a label. justification is one short sentence, in
+the language of the codebook, stating why the labels were chosen. confidence
+is an integer from 1 to 3 as defined in the codebook.
 
 CODEBOOK:
 """
@@ -123,6 +139,7 @@ class CodingRecord:
     codebook_version: str
     coded_at: str
     temperature: int = TEMPERATURE
+    reasoning_effort: str = REASONING_EFFORT
     cached: bool = False
 
 
@@ -226,26 +243,46 @@ def lookup_prices(model: str, input_override: float | None = None, output_overri
             output_override if output_override is not None else out_p, note)  # fmt: skip
 
 
+def codebook_for_prompt(codebook_text: str) -> str:
+    """Prose sent to the model.
+
+    A trailing chapter whose heading says the rules are not yet in force is
+    omitted, together with everything after it. The pilot codebook's chapter 10
+    is that chapter. The file hash stored with a coding still covers the full text.
+    """
+    text = codebook_text.replace("\r\n", "\n").replace("\r", "\n")
+    match = re.search(r"(?m)^## [^\n]*proponowane, do zatwierdzenia[^\n]*\n", text)
+    if match:
+        text = text[: match.start()]
+    return text.strip()
+
+
 def system_message(codebook_text: str, codebook_sha256: str, codebook_version: str) -> str:
     header = (
         f"{SYSTEM_INSTRUCTIONS}"
         f"(file sha256={codebook_sha256}, version={codebook_version}, prompt_version={PROMPT_VERSION})\n\n"
     )
-    return header + codebook_text.strip() + "\n"
+    return header + codebook_for_prompt(codebook_text) + "\n"
+
+
+def prompt_index(posts: list[PostToCode]) -> list[tuple[str, PostToCode]]:
+    """``(opaque index, post)`` in input order. Indices are ``1`` .. ``n`` for this request only."""
+    return [(str(i), post) for i, post in enumerate(posts, start=1)]
 
 
 def posts_payload(posts: list[PostToCode]) -> str:
     rows = [
         {
-            "post_id": p.post_id,
-            "text": p.text,
-            "referenced_text": p.referenced_text,
-            "referenced_type": p.referenced_type,
+            "post_id": token,
+            "text": post.text,
+            "referenced_text": post.referenced_text,
+            "referenced_type": post.referenced_type,
         }
-        for p in posts
+        for token, post in prompt_index(posts)
     ]
     return (
-        "Code every post below. Echo each post_id exactly. Return JSON only.\n"
+        "Code every post below. The post_id values are opaque indices for this request. "
+        "Echo each one exactly. Return JSON only.\n"
         + json.dumps(rows, ensure_ascii=False)
     )
 
@@ -516,6 +553,7 @@ class XaiClient:
         body = {
             "model": model,
             "temperature": TEMPERATURE,
+            "reasoning_effort": REASONING_EFFORT,
             "messages": messages,
             "response_format": response_format,
         }
@@ -560,15 +598,25 @@ def _completion_from(payload: dict, requested: str) -> Completion:
     return Completion(content=content, model=str(payload.get("model") or requested), usage=payload.get("usage") or {})
 
 
-def _cache_key(requested_model: str, codebook_sha256: str, schema_sha: str, post: PostToCode) -> str:
+def _cache_key(requested_model: str, codebook_sha256: str, schema_sha: str, post: PostToCode,
+               batch_size: int) -> str:  # fmt: skip
+    """Identity of one cached coding.
+
+    ``batch_size`` is included because a multi-post request is a different prompt.
+    The other posts in that request are not: a later run at the same batch size can
+    reuse a coding that was made next to different neighbours. Prefer the default
+    batch size of 1 when the coding will be compared with humans.
+    """
     blob = json.dumps(
         {
             "model": requested_model,
             "temperature": TEMPERATURE,
+            "reasoning_effort": REASONING_EFFORT,
             "prompt_version": PROMPT_VERSION,
             "instructions_sha256": hashlib.sha256(SYSTEM_INSTRUCTIONS.encode("utf-8")).hexdigest(),
             "codebook_sha256": codebook_sha256,
             "schema_sha256": schema_sha,
+            "batch_size": batch_size,
             "post_id": post.post_id,
             "text": post.text,
             "referenced_text": post.referenced_text,
@@ -622,6 +670,7 @@ def _record_from_cache(record: dict, requested_model: str, codebook_version: str
         codebook_version=codebook_version,
         coded_at=record["coded_at"],
         temperature=int(record.get("temperature", TEMPERATURE)),
+        reasoning_effort=str(record.get("reasoning_effort") or REASONING_EFFORT),
         cached=True,
     )
 
@@ -670,7 +719,8 @@ def _cell(row: dict, *names: str, prefix: str | None = None) -> str:
 
 def csv_fieldnames(cb: dict) -> list[str]:
     return ["post_id", *cb["dimensions"].keys(), "rt", "confidence", "justification", "coder", "model",
-            "codebook_version", "codebook_sha256", "prompt_version", "temperature", "coded_at"]  # fmt: skip
+            "codebook_version", "codebook_sha256", "prompt_version", "temperature", "reasoning_effort",
+            "coded_at"]  # fmt: skip
 
 
 def write_codings_csv(path: str | Path, records: list[CodingRecord], cb: dict, coder: str) -> None:
@@ -692,6 +742,7 @@ def write_codings_csv(path: str | Path, records: list[CodingRecord], cb: dict, c
                 "codebook_sha256": rec.codebook_sha256,
                 "prompt_version": rec.prompt_version,
                 "temperature": rec.temperature,
+                "reasoning_effort": rec.reasoning_effort,
                 "coded_at": rec.coded_at,
             })
             writer.writerow(row)
@@ -749,7 +800,7 @@ def code_posts(
     cached_records: dict[str, CodingRecord] = {}
     pending: list[PostToCode] = []
     for post in posts:
-        key = _cache_key(model, codebook_sha256, schema_sha, post)
+        key = _cache_key(model, codebook_sha256, schema_sha, post, batch_size)
         hit = read_cache(cache, key, post.post_id)
         if hit is not None:
             cached_records[post.post_id] = _record_from_cache(hit, model, version)
@@ -774,6 +825,7 @@ def code_posts(
             return _code_batch(
                 group, client=client, cb=cb, model=model, system=system, codebook_sha256=codebook_sha256,
                 codebook_version=version, schema_sha=schema_sha, cache_dir=cache, max_retries=max_retries,
+                batch_size=batch_size,
             )  # fmt: skip
 
         if concurrency == 1 or len(groups) == 1:
@@ -797,7 +849,7 @@ def code_posts(
 
 
 def _code_batch(group, *, client: XaiClient, cb, model, system, codebook_sha256, codebook_version, schema_sha,
-                cache_dir: Path, max_retries: int) -> list[CodingRecord]:  # fmt: skip
+                cache_dir: Path, max_retries: int, batch_size: int) -> list[CodingRecord]:  # fmt: skip
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": posts_payload(group)},
@@ -806,11 +858,16 @@ def _code_batch(group, *, client: XaiClient, cb, model, system, codebook_sha256,
     last = "invalid output"
     raw = ""
     ids = [p.post_id for p in group]
+    # The model sees 1..n. Map those indices back onto the real post ids after validation.
+    pairs = prompt_index(group)
+    opaque = [
+        PostToCode(token, post.text, post.referenced_text, post.referenced_type) for token, post in pairs
+    ]
     for attempt in range(max_retries):
         try:
             completion = client.complete(model=model, messages=messages, response_format=fmt)
             raw = completion.content
-            normalised = align_codings(parse_model_json(raw), group, cb)
+            normalised = align_codings(parse_model_json(raw), opaque, cb)
         except InvalidCoding as exc:
             last = str(exc)
             log.warning("invalid coding for %s (try %s): %s", ids, attempt + 1, last)
@@ -825,23 +882,27 @@ def _code_batch(group, *, client: XaiClient, cb, model, system, codebook_sha256,
             continue
         coded_at = _now()
         records = []
-        for post, norm in zip(group, normalised, strict=True):
+        for (_token, post), norm in zip(pairs, normalised, strict=True):
+            norm["post_id"] = post.post_id
             record = {
                 "post_id": post.post_id,
                 "model": completion.model,
                 "requested_model": model,
                 "temperature": TEMPERATURE,
+                "reasoning_effort": REASONING_EFFORT,
                 "prompt_version": PROMPT_VERSION,
                 "codebook_sha256": codebook_sha256,
+                "batch_size": batch_size,
                 "coded_at": coded_at,
                 "coding": norm,
             }
-            write_cache(cache_dir, _cache_key(model, codebook_sha256, schema_sha, post), record)
+            write_cache(cache_dir, _cache_key(model, codebook_sha256, schema_sha, post, batch_size), record)
             records.append(CodingRecord(
                 post_id=post.post_id, labels=norm["labels"], rt=norm["rt"], confidence=norm["confidence"],
                 justification=norm["justification"], model=completion.model, requested_model=model,
                 codebook_sha256=codebook_sha256, prompt_version=PROMPT_VERSION,
-                codebook_version=codebook_version, coded_at=coded_at, cached=False,
+                codebook_version=codebook_version, coded_at=coded_at, reasoning_effort=REASONING_EFFORT,
+                cached=False,
             ))  # fmt: skip
         return records
     raise CodingError(f"giving up on posts {ids} after {max_retries} invalid responses: {last}")

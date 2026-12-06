@@ -32,8 +32,12 @@ dimensions:
     allow_empty: true
   blame:
     title: "Przypisanie winy"
+    # The pilot hand sheet has three columns (Wina 1, Wina 2, Wina 3).
+    # Cap the coder at 3 so a coding can sit next to that sheet. `brak` is
+    # exclusive and uses one of the three slots. A post that names a fourth
+    # actor cannot be represented; the model has to choose at most three.
     values: [bruksela, niemcy, tusk_ko, pis, konfederacja, rosja, inna, brak]
-    max_labels: 8
+    max_labels: 3
     exclusive: [brak]
   sent_ue:
     title: "Sentyment wobec UE"

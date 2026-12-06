@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, coding, collect, topics
+from . import __version__, coding, collect, owner_sheet, topics
 from .coders.xai import (
     DEFAULT_MODEL,
     DEFAULT_OUTPUT_TOKENS_PER_POST,
@@ -73,10 +73,20 @@ def build_parser() -> argparse.ArgumentParser:
     im.add_argument("csv")
     im.add_argument("--coder", required=True)
     im.add_argument("--codebook", required=True)
+    ex = ks.add_parser(
+        "export-owner",
+        help="write a wide SQLite codings table for the private agreement.py",
+    )
+    ex.add_argument("csv")
+    ex.add_argument("--codebook", required=True)
+    ex.add_argument("--coder", default="model_v1_1", help="coder id agreement.py looks up (default model_v1_1)")
+    ex.add_argument("--out", required=True, help="SQLite path, separate from the research database")
     ag = ks.add_parser("agree", help="agreement between a filled sheet and a coder in the codings table")
     ag.add_argument("sheet")
     ag.add_argument("--coder", required=True)
     ag.add_argument("--codebook", required=True)
+    ag.add_argument("--sheet-format", choices=("repo", "owner"), default="repo",
+                    help="repo: sheet from `coding sheet`. owner: Polish sheet 'Kodowanie'")  # fmt: skip
     ag.add_argument("--out", default="exports/agreement_report")
 
     code = sub.add_parser(
@@ -153,8 +163,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{len(rows)} posts -> {args.out_dir}/coding_sheet.xlsx")
             elif args.sub == "import":
                 print("rows imported:", coding.import_codings(con, args.csv, args.coder, cb))
+            elif args.sub == "export-owner":
+                n = owner_sheet.export_owner_db(args.csv, args.out, args.coder, cb)
+                print(
+                    f"wrote {n} wide codings for coder {args.coder} -> {args.out} "
+                    "(private agreement.py). Canonical metrics: coding agree"
+                )
             else:
-                human = coding.read_sheet(args.sheet, cb)
+                if args.sheet_format == "owner":
+                    human = owner_sheet.read_owner_sheet(args.sheet, cb)
+                else:
+                    human = coding.read_sheet(args.sheet, cb)
                 other = coding.read_codings(con, args.coder, cb, set(human))
                 md, rows = coding.agreement_report(human, other, cb, "human", args.coder)
                 ids = sorted(set(human) & set(other))

@@ -2,6 +2,7 @@
 
 import csv
 import json
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -21,10 +22,12 @@ from mepsx.coders.xai import (
     XaiClient,
     XaiRateLimitError,
     code_posts,
+    codebook_for_prompt,
     digest_codebook,
     load_posts_csv,
     lookup_prices,
     resolve_base_url,
+    system_message,
     validate_coding,
     write_codings_csv,
 )
@@ -167,6 +170,8 @@ def test_v11_codebook_matches_section_8():
     assert cb["dimensions"]["blame"]["values"] == [
         "bruksela", "niemcy", "tusk_ko", "pis", "konfederacja", "rosja", "inna", "brak",
     ]
+    assert cb["dimensions"]["blame"]["max_labels"] == 3
+    assert cb["dimensions"]["blame"]["exclusive"] == ["brak"]
     prose = (EXAMPLES / "codebook_v1.1.md").read_text(encoding="utf-8")
     assert "v1.1" in prose and "kierunek" in prose and "proponowane, do zatwierdzenia" in prose
     assert digest_codebook(EXAMPLES / "codebook_v1.1.yaml", EXAMPLES / "codebook_v1.1.md")
@@ -174,12 +179,15 @@ def test_v11_codebook_matches_section_8():
 
 def test_labels_come_from_the_codebook_file_not_source(tmp_path):
     cb, yaml_path, text_path = _cb(tmp_path, TINY)
-    posts = [PostToCode("p1", "Hello", referenced_text="ctx", referenced_type="quoted")]
-    records, _est, session = _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "p1"))])
+    posts = [PostToCode("9876543210", "Hello", referenced_text="ctx", referenced_type="quoted")]
+    records, _est, session = _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "1"))])
     body = session.calls[0]["json"]
     assert body["model"] == "grok-4.7"
     assert body["temperature"] == 0
+    assert body["reasoning_effort"] == "high"
     assert TEMPERATURE == 0
+    assert "9876543210" not in json.dumps(body)
+    assert records[0].post_id == "9876543210"
     schema = body["response_format"]["json_schema"]
     assert body["response_format"]["type"] == "json_schema" and schema["strict"] is True
     blob = json.dumps(schema)
@@ -191,7 +199,8 @@ def test_labels_come_from_the_codebook_file_not_source(tmp_path):
     assert session.headers["Authorization"] == f"Bearer {KEY}"
     assert KEY not in json.dumps(body)
     assert records[0].model == "grok-4.7"
-    assert records[0].prompt_version == PROMPT_VERSION == "1"
+    assert records[0].prompt_version == PROMPT_VERSION == "2"
+    assert records[0].reasoning_effort == "high"
     assert records[0].temperature == 0
     assert records[0].codebook_sha256 == digest_codebook(yaml_path, text_path)
     assert "T" in records[0].coded_at
@@ -205,16 +214,17 @@ def test_party_column_is_not_sent_to_the_model(tmp_path):
     src.write_text("post_id,text,party\np1,Hello UE,Platforma\n", encoding="utf-8")
     posts = load_posts_csv(src)
     assert posts[0].text == "Hello UE"
-    _records, _est, session = _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "p1"))])
+    _records, _est, session = _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "1"))])
     sent = json.dumps(session.calls[0]["json"]["messages"], ensure_ascii=False)
     assert "Platforma" not in sent
     assert "Hello UE" in sent
+    assert "p1" not in sent
 
 
 def test_invalid_output_is_retried_then_accepted(tmp_path):
     cb, yaml_path, text_path = _cb(tmp_path, TINY)
-    bad = _filled(cb, "p1", mood="nope")
-    good = _filled(cb, "p1", mood="eta")
+    bad = _filled(cb, "1", mood="nope")
+    good = _filled(cb, "1", mood="eta")
     records, _est, session = _run(
         tmp_path, cb, yaml_path, text_path, [PostToCode("p1", "t")],
         [_completion(bad), _completion(good)],
@@ -231,7 +241,7 @@ def test_rate_limit_and_server_error_retry(tmp_path):
     session = FakeSession([
         FakeResp(429, {"error": "slow"}, headers={"Retry-After": "3"}),
         FakeResp(503, {"error": "down"}),
-        _completion(_filled(cb, "p1")),
+        _completion(_filled(cb, "1")),
     ])
     client = XaiClient(KEY, session=session, sleep=waits.append, max_retries=4)
     records, _est = code_posts(
@@ -260,7 +270,7 @@ def test_auth_error_is_not_retried_and_key_is_redacted():
 def test_cache_skips_the_api_and_keeps_the_original_timestamp(tmp_path):
     cb, yaml_path, text_path = _cb(tmp_path, TINY)
     posts = [PostToCode("p1", "same text")]
-    first, _est, session = _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "p1"))])
+    first, _est, session = _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "1"))])
     session.responses.append(AssertionError("cache miss billed a second call"))
     second, _est, session2 = _run(tmp_path, cb, yaml_path, text_path, posts, [])
     assert session2.calls == []
@@ -276,7 +286,7 @@ def test_batch_and_concurrency_preserve_input_order(tmp_path):
     posts = [PostToCode("b", "two"), PostToCode("a", "one")]
     records, _est, session = _run(
         tmp_path, cb, yaml_path, text_path, posts,
-        [_completion([_filled(cb, "b"), _filled(cb, "a", mood="eta")])],
+        [_completion([_filled(cb, "1"), _filled(cb, "2", mood="eta")])],
         batch_size=2, concurrency=1,
     )
     assert len(session.calls) == 1
@@ -375,10 +385,10 @@ def test_v11_csv_imports_and_agrees_with_a_human_coding(tmp_path):
         PostToCode("102", "Czas na Polexit."),
     ]
     good = [
-        _filled(cb, "101", stance="euroentuzjazm", target="brak", frames=["bezpieczenstwo"],
+        _filled(cb, "1", stance="euroentuzjazm", target="brak", frames=["bezpieczenstwo"],
                 kierunek="poglebianie", blame=["brak"], sent_ue="pozytywny", sent_rosja=None,
                 justification="Autor chwali wspólną obronę."),
-        _filled(cb, "102", stance="eurosceptycyzm_twardy", target="zasada", frames=["suwerennosc"],
+        _filled(cb, "2", stance="eurosceptycyzm_twardy", target="zasada", frames=["suwerennosc"],
                 kierunek="oslabianie", polexit_fn="postulat", blame=["bruksela"], sent_ue="negatywny",
                 justification="Autor wprost postuluje polexit."),
     ]
@@ -395,7 +405,8 @@ def test_v11_csv_imports_and_agrees_with_a_human_coding(tmp_path):
     assert "sent_rosja" not in model["101"]  # null sentiment is omitted, comparable to a blank human cell
     meta = coding.read_meta(con, "xai")
     assert meta["102"]["model"] == "grok-4.7"
-    assert meta["102"]["prompt_version"] == "1"
+    assert meta["102"]["prompt_version"] == "2"
+    assert meta["102"]["reasoning_effort"] == "high"
     assert meta["102"]["confidence"] == 3
     assert meta["102"]["codebook_sha256"] == digest_codebook(yaml_path, text_path)
     assert meta["102"]["temperature"] == 0
@@ -418,20 +429,20 @@ def test_v11_csv_imports_and_agrees_with_a_human_coding(tmp_path):
 
 def test_reproducibility_note_ignores_other_posts_by_the_same_coder():
     meta = {
-        "101": {"model": "grok-4.7", "prompt_version": "1", "codebook_sha256": "aaa",
-                "temperature": 0, "coded_at": "2026-12-06T00:00:00+00:00"},
+        "101": {"model": "grok-4.7", "prompt_version": "2", "codebook_sha256": "aaa",
+                "temperature": 0, "reasoning_effort": "high", "coded_at": "2026-12-06T00:00:00+00:00"},
         "999": {"model": "other-model", "prompt_version": "9", "codebook_sha256": "bbb",
                 "temperature": 1, "coded_at": "1999-01-01T00:00:00+00:00"},
     }
     scoped = coding.meta_for_posts(meta, ["101"])
     note = coding.reproducibility_note(scoped)
-    assert "grok-4.7" in note and "aaa" in note
+    assert "grok-4.7" in note and "aaa" in note and "high" in note
     assert "other-model" not in note and "bbb" not in note and "1999" not in note
 
 
 def test_gives_up_when_every_response_is_invalid(tmp_path):
     cb, yaml_path, text_path = _cb(tmp_path, TINY)
-    bad = _completion(_filled(cb, "p1", mood="nope"))
+    bad = _completion(_filled(cb, "1", mood="nope"))
     with pytest.raises(CodingError):
         _run(tmp_path, cb, yaml_path, text_path, [PostToCode("p1", "t")], [bad, bad], max_retries=2)
 
@@ -477,9 +488,12 @@ def test_cli_code_and_agree(tmp_path, monkeypatch, capsys):
             assert response_format["type"] == "json_schema"
             assert "Książka kodowa" in messages[0]["content"]
             obj = _filled(
-                cb, "ex1", stance="neutralny", target="brak", frames=["brak"], kierunek="nie_dotyczy",
+                cb, "1", stance="neutralny", target="brak", frames=["brak"], kierunek="nie_dotyczy",
                 blame=["brak"], justification="Wpis nie ocenia UE.",
             )
+            assert "Wyjście z ETS" not in messages[0]["content"]
+            assert "## 10." not in messages[0]["content"]
+            assert "ex1" not in messages[1]["content"]
             return Completion(content=json.dumps({"codings": [obj]}), model="grok-4.7-resolved")
 
     monkeypatch.setattr(cli, "XaiClient", Stub)
@@ -497,7 +511,8 @@ def test_cli_code_and_agree(tmp_path, monkeypatch, capsys):
     assert rows[0]["stance"] == "neutralny"
     assert rows[0]["model"] == "grok-4.7-resolved"
     assert rows[0]["coder"] == "xai"
-    assert rows[0]["prompt_version"] == "1"
+    assert rows[0]["prompt_version"] == "2"
+    assert rows[0]["reasoning_effort"] == "high"
     con = connect(tmp_path / "data" / "meps_x.db")
     # main() already created this database; import into it and compare with a one-row sheet.
     assert coding.import_codings(con, out, "xai", cb) == 1
@@ -534,3 +549,178 @@ def test_cli_code_and_agree(tmp_path, monkeypatch, capsys):
     assert "Cohen's kappa" in report and "grok-4.7-resolved" in report
     diffs = (tmp_path / "agreement_report_disagreements.csv").read_text(encoding="utf-8-sig")
     assert "stance" in diffs and "nie_dotyczy" in diffs
+
+
+def test_chapter_10_stays_in_the_file_and_out_of_the_prompt():
+    prose = (EXAMPLES / "codebook_v1.1.md").read_text(encoding="utf-8")
+    assert "Wyjście z ETS" in prose and "## 10." in prose
+    sent = system_message(prose, "abc", "v1.1")
+    assert "Książka kodowa" in sent and "skonstruowane" in sent
+    # K4 uses the word in an approved rule. The unapproved category definition is chapter 10.
+    assert "Wyjście z ETS" not in sent and "## 10." not in sent and "P2. Nowa kategoria" not in sent
+    assert codebook_for_prompt("no chapter here") == "no chapter here"
+
+
+def test_cache_key_includes_batch_size(tmp_path):
+    cb, yaml_path, text_path = _cb(tmp_path, TINY)
+    posts = [PostToCode("999001", "same text")]
+    _run(tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "1"))], batch_size=1)
+    records, _est, session = _run(
+        tmp_path, cb, yaml_path, text_path, posts, [_completion(_filled(cb, "1"))], batch_size=2,
+    )
+    assert len(session.calls) == 1
+    assert records[0].cached is False
+    assert records[0].post_id == "999001"
+    assert "999001" not in json.dumps(session.calls[0]["json"])
+
+
+def test_owner_sheet_and_wide_export(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    from mepsx.owner_sheet import export_owner_db, read_owner_sheet
+
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Kodowanie"
+    headers = [
+        "Nr", "Europoseł", "Tekst (kodujesz to)", "Link", "Stosunek do UE", "Cel krytyki",
+        "Kierunek integracji", "Rama 1", "Rama 2", "Funkcja w dyskursie polexitu",
+        "Wina 1", "Wina 2", "Wina 3", "Sentyment wobec UE", "Sentyment wobec Rosji", "Pewność",
+    ]
+    ws.append(headers)
+    ws.append([
+        1, "Ada Test", "Czas na Polexit.", "https://x.com/i/status/555",
+        "eurosceptycyzm twardy", "zasada", "osłabianie (renacjonalizacja kompetencji)",
+        "suwerenność i demokracja", None, "postulat wyjścia",
+        "Bruksela-instytucje UE", "Niemcy", None, "negatywny", "brak celu", "2",
+    ])
+    # Uncoded row is skipped.
+    ws.append([2, "Bea Test", "Dzień dobry.", "https://x.com/i/status/556"] + [None] * (len(headers) - 4))
+    path = tmp_path / "hand.xlsx"
+    wb.save(path)
+    human = read_owner_sheet(path, cb)
+    assert set(human) == {"555"}
+    assert human["555"]["stance"] == "eurosceptycyzm_twardy"
+    assert human["555"]["kierunek"] == "oslabianie"
+    assert human["555"]["frames"] == ["suwerennosc"]
+    assert human["555"]["polexit_fn"] == "postulat"
+    assert human["555"]["blame"] == ["bruksela", "niemcy"]
+    assert "sent_rosja" not in human["555"]
+    assert human["555"]["confidence"] == "2"
+    model = {"555": {
+        "stance": "eurosceptycyzm_twardy", "target": "zasada", "kierunek": "oslabianie",
+        "frames": ["suwerennosc"], "polexit_fn": "postulat", "blame": ["bruksela"],
+        "sent_ue": "negatywny",
+    }}
+    md, _rows = coding.agreement_report(human, model, cb, "human", "model")
+    assert "Cohen's kappa" in md and "Krippendorff's alpha" in md and "F1" in md
+    overflow = tmp_path / "wina4.xlsx"
+    wb2 = openpyxl.load_workbook(path)
+    wb2["Kodowanie"].cell(1, headers.index("Wina 3") + 2, "Wina 4")
+    wb2.save(overflow)
+    with pytest.raises(ValueError, match="Wina 4"):
+        read_owner_sheet(overflow, cb)
+
+    src = tmp_path / "model.csv"
+    src.write_text(
+        "post_id,stance,target,frames,kierunek,polexit_fn,blame,sent_ue,sent_rosja,confidence,justification\n"
+        "555,eurosceptycyzm_twardy,zasada,suwerennosc,oslabianie,postulat,bruksela;niemcy,negatywny,,3,Jedno zdanie.\n",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "owner.db"
+    assert export_owner_db(src, dest, "model_v1_1", cb) == 1
+    con = sqlite3.connect(dest)
+    row = con.execute("SELECT * FROM codings WHERE coder='model_v1_1'").fetchone()
+    assert row[0] == "555"  # post_id
+    names = [d[0] for d in con.execute("SELECT * FROM codings").description]
+    record = dict(zip(names, row))
+    assert record["blame"] == "bruksela;niemcy"
+    assert record["sent_rosja"] == ""
+    assert record["kierunek"] == "oslabianie"
+    con.close()
+    with pytest.raises(ValueError, match="maximum is 3"):
+        bad = tmp_path / "four.csv"
+        bad.write_text("post_id,blame\n555,bruksela;niemcy;tusk_ko;pis\n", encoding="utf-8")
+        export_owner_db(bad, tmp_path / "other.db", "model_v1_1", cb)
+
+
+def _write_csv(path: Path, header: list[str], rows: list[list]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+
+def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
+    """An empty cell must not leave the previous run's label under the new model."""
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    con = connect(tmp_path / "t.db")
+    dims = list(cb["dimensions"])
+    filled = {
+        "stance": "euroentuzjazm",
+        "target": "brak",
+        "frames": "ekonomia;bezpieczenstwo",
+        "kierunek": "poglebianie",
+        "polexit_fn": "odparcie",
+        "blame": "bruksela;niemcy",
+        "sent_ue": "pozytywny",
+        "sent_rosja": "negatywny",
+    }
+    header = ["post_id", "model", "codebook_sha256", *dims]
+    first = tmp_path / "first.csv"
+    _write_csv(first, header, [["p", "grok-old", "aaa", *[filled[name] for name in dims]]])
+    assert coding.import_codings(con, first, "xai", cb) == 1
+    stored = coding.read_codings(con, "xai", cb)["p"]
+    assert stored["sent_rosja"] == "negatywny"
+    assert stored["frames"] == ["ekonomia", "bezpieczenstwo"]
+    assert stored["blame"] == ["bruksela", "niemcy"]
+    for name in dims:
+        assert name in stored
+    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-old"
+
+    # Every present column is restated. Empty single- and multi-value cells are deleted.
+    # blame is replaced, not appended. The new model describes only what this file states.
+    cleared = dict(filled)
+    cleared["frames"] = ""
+    cleared["polexit_fn"] = ""
+    cleared["sent_rosja"] = ""
+    cleared["sent_ue"] = ""
+    cleared["blame"] = "bruksela"
+    cleared["stance"] = "neutralny"
+    second = tmp_path / "second.csv"
+    _write_csv(second, header, [["p", "grok-new", "bbb", *[cleared[name] for name in dims]]])
+    assert coding.import_codings(con, second, "xai", cb) == 1
+    after = coding.read_codings(con, "xai", cb)["p"]
+    assert after["stance"] == "neutralny"
+    assert after["blame"] == ["bruksela"]
+    assert after["target"] == "brak"
+    assert after["kierunek"] == "poglebianie"
+    for name in ("frames", "polexit_fn", "sent_rosja", "sent_ue"):
+        assert name not in after
+    meta = coding.read_meta(con, "xai")["p"]
+    assert meta["model"] == "grok-new"
+    assert meta["codebook_sha256"] == "bbb"
+
+    # A column absent from the file leaves the label, including a multi-value one, when the
+    # model id does not change. A different coder does not inherit the label.
+    kept_header = ["post_id", "model", "blame"]
+    third = tmp_path / "third.csv"
+    _write_csv(third, kept_header, [["p", "grok-new", ""]])
+    assert coding.import_codings(con, third, "xai", cb) == 1
+    kept = coding.read_codings(con, "xai", cb)["p"]
+    assert kept["stance"] == "neutralny"
+    assert kept["kierunek"] == "poglebianie"
+    assert "blame" not in kept
+    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-new"
+    assert coding.import_codings(con, third, "other", cb) == 1
+    assert "p" not in coding.read_codings(con, "other", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "neutralny"
+
+    # Changing the model while a filled column is absent would attribute the old label to the new model.
+    clash = tmp_path / "clash.csv"
+    _write_csv(clash, ["post_id", "model", "sent_rosja"], [["p", "grok-other", "neutralny"]])
+    with pytest.raises(ValueError, match="stance"):
+        coding.import_codings(con, clash, "xai", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "neutralny"
+    assert "sent_rosja" not in coding.read_codings(con, "xai", cb)["p"]
+    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-new"
