@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meps-x"
+version = "0.1.0"
+description = "Research toolkit for Members of the European Parliament on X: EP Open Data roster and group history, pluggable post ingestion, topic tagging, hand-coding sheets and inter-coder agreement."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Błażej Choros" }]
+keywords = ["European Parliament", "MEPs", "social media", "political communication", "content analysis", "research software"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Information Analysis",
+]
+dependencies = ["requests==2.34.2", "PyYAML==6.0.4"]
+
+[project.optional-dependencies]
+xlsx = ["openpyxl==3.1.5"]
+dev = ["pytest==9.2.0", "ruff==0.17.6", "openpyxl==3.1.5"]
+
+[project.scripts]
+mepsx = "mepsx.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mepsx = ["schema.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S"]
+ignore = ["S608", "B905", "S311"]  # SQL built only from fixed internal identifiers; seeded sampling is not crypto
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]

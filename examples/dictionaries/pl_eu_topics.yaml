@@ -1,0 +1,122 @@
+# Polish keyword/regex dictionary for topic tagging of MEP posts (example for MEPSX_COUNTRY=PL; used by `mepsx topics tag --dictionary`)
+#
+# FORMAT
+#   topics.<topic>.terms[]:  name   – label stored in post_topics.matched_term
+#                            re     – Python regex (YAML single-quoted, so backslashes are literal)
+#                            cs     – true => case-SENSITIVE (default: case-insensitive, Unicode-aware)
+#                            amb    – true => AMBIGUOUS term (stored with ambiguous=1; reports show "strict" = non-ambiguous only)
+#                            not_before / not_after – regex tested on the 40 chars before / after the match
+#                                     (anchored with $ / ^); the match is DISCARDED if it fires (false-positive filter)
+#                            note   – free comment
+# PRE-PROCESSING (topics.py): URLs and @mentions are removed from the text before matching
+#   (so @euronews, ue.europa.eu, @vonderleyen etc. do not count); hashtags are kept (# stays in the text).
+# Word boundaries use \b / (?<!\w) which are Unicode-aware in Python 3 (Polish diacritics are word chars).
+# Topics are NOT exclusive: one post can carry several topics (e.g. "wojna na Ukrainie" -> ukraina + often rosja).
+# After editing: mepsx topics tag --dictionary <file>   (idempotent full re-tag, ~seconds)
+#
+# DELIBERATELY NOT INCLUDED (too broad / would swamp every MEP): "Parlament Europejski", "europejski" alone, "PE",
+#   "Europa" alone, "Unia"/"Unii" alone (Unia Wolności, Unia Lubelska), "Brexit", CBAM, "ESG", "KPO", "Krym" (add if wanted).
+
+topics:
+
+  polexit:
+    description: Poland leaving the EU (Polexit)
+    terms:
+      - {name: polexit,        re: '\bpol-?exit\w*|\bplexit\w*|\bpolexit\w*', note: 'Polexit/polexitu/#Polexit/Pol-exit/Plexit'}
+      - {name: wyjscie_z_ue,   re: '\b(?:wyj(?:ści\w*|ść|dzi\w*)|wychodz\w*|wystąpi\w*|wystąp\w*)\s+(?:Polski\s+)?z\s+(?:UE|Unii)\b', note: 'wyjście (Polski) z UE/Unii, wychodzenie, wystąpienie'}
+      - {name: opuszczenie_ue, re: '\bopu(?:szcz|ści)\w*\s+(?:przez\s+Polskę\s+)?(?:UE|Unii(?:\s+Europejskiej)?|Unię(?:\s+Europejską)?)(?:\s+przez\s+Polsk\w+)\b|\bopu(?:szcz|ści)\w*\s+przez\s+Polsk\w+\s+(?:UE|Unii|Unię)\b', note: 'opuszczenie UE przez Polskę (requires "przez Polskę" – plain "opuszczenie Unii" is NOT enough: migrants etc.)'}
+      - {name: exit_z_ue,      re: '\bexit\s+z\s+(?:UE|Unii)\b', amb: true}
+      - {name: polska_poza_ue, re: '\bPolsk\w+\s+poza\s+(?:UE|Unią)\b', amb: true}
+
+  ue:
+    description: European Union / EU institutions (broad "EU" topic)
+    terms:
+      - {name: UE_abbr,        re: '(?:\bUE\b|(?i:#ue)\b)', cs: true, note: 'case-sensitive: UE / #ue'}
+      - {name: EU_abbr,        re: '(?:\bEU\b|(?i:#eu)\b)', cs: true, note: 'English EU (case-sensitive)'}
+      - {name: unia_europejska, re: '\buni(?:a|i|ą|ę|o)\s+europejsk\w*', note: 'Unia Europejska in all cases'}
+      - {name: european_union, re: '\beuropean\s+union\b'}
+      - {name: unijny,         re: '\bunijn\w+', note: 'unijny/unijnego/unijne/unijni…'}
+      - {name: komisja_europejska, re: '\bkomisj(?:a|i|ą|ę|o)\s+europejsk\w*|\beuropean\s+commission\b'}
+      - {name: von_der_leyen,  re: '\bvon\s+der\s+leyen\w*|\bvdl\b', note: 'also Ursula von der Leyen; vdl is lowercase-ambiguous-ish but rare'}
+      - {name: rada_europejska, re: '\brad(?:a|y|zie|ą|ę|o)\s+europejsk\w+', note: 'European Council (not Rada Europy)'}
+      - {name: rada_ue,        re: '\brad(?:a|y|zie|ą|ę|o)\s+(?:UE|Unii)\b', cs: false}
+      - {name: eurokrata,      re: '\beuro(?:krat\w*|sceptyk\w*|sceptycz\w*|entuzjast\w*|fob\w*)', note: 'eurokraci, eurosceptyk…'}
+      - {name: traktat_lizbonski, re: '\btraktat\w*\s+lizbo\w*|\btraktat\w*\s+o\s+(?:UE|Unii|funkcjonowaniu)\b'}
+      - {name: KE_abbr,        re: '\bKE\b', cs: true, note: 'KE = Komisja Europejska (case-sensitive). Spot-check 10/10 correct; theoretical collisions with other 2-letter uses'}
+      - {name: unia_alone_ue,  re: '\b(?:w|z|do|przez|poza)\s+Unii\b', cs: true, note: 'capitalised "w/z/do Unii" (without Europejskiej) - spot-check 10/10 EU. Lower-case "unii" is NOT matched (unii celne, unia lubelska)'}
+      - name: bruksela
+        re: '\bbruksel\w*'
+        amb: true
+        not_before: '\b[wW]\s*$'
+        note: 'AMBIGUOUS: city vs EU metonym (Bruksela/Brukseli/brukselski/brukselscy). Locative "w Brukseli" (= city) is excluded'
+      - name: brussels
+        re: '\bbrussels\b'
+        amb: true
+        not_before: '\b[iI]n\s*$'
+        note: 'AMBIGUOUS: city vs EU metonym; "in Brussels" excluded'
+
+  euro:
+    description: Adopting the euro / eurozone / common currency (NOT Euro football, NOT euro as money amounts)
+    terms:
+      - {name: strefa_euro,    re: '\bstref(?:a|y|ie|ę|ą|o)\s+euro\b|\beuro-?stref\w*|\beurozon\w*', note: 'strefa euro / eurostrefa / eurozona'}
+      - {name: wspolna_waluta, re: '\bwspóln\w+\s+wal(?:ut\w*|ucie)\b'}
+      - {name: waluta_euro,    re: '\bwal(?:ut\w*|ucie)\s+euro\b'}
+      - {name: przyjecie_euro, re: '\b(?:przyj\w+|wprowadz\w+|wprowadzeni\w+|przystąpi\w+)\s+(?:waluty\s+)?euro\b', note: 'przyjęcie/wprowadzenie euro'}
+      - {name: euro_vs_zloty,  re: '\beuro\s+(?:zamiast|czy|kontra|vs\.?|a)\s+złot\w+|\bzłot\w+\s+(?:czy|zamiast|kontra|vs\.?|a)\s+(?:wspóln\w+\s+walut\w+|euro)\b|\bzastąp\w+\s+złot\w+'}
+      - {name: cyfrowe_euro,   re: '\bcyfrow\w+\s+euro\b', amb: true, note: 'AMBIGUOUS: digital euro (ECB project) – related, not adoption of the euro in Poland'}
+      - {name: eurogrupa,      re: '\beurogrup\w*|\beurogroup\b', amb: true, note: 'AMBIGUOUS: finance ministers of the eurozone; related, not always about adopting euro'}
+      - {name: obrona_zlotego, re: '\b(?:obron\w+|ratow\w+|zachowa\w+|utrzyma\w+)\s+(?:naszego\s+|polskiego\s+)?złot\w+|\b(?:własn\w+|narodow\w+)\s+walut\w+', amb: true, note: 'AMBIGUOUS: złoty as the anti-euro argument vs FX talk; "złoty" alone is NOT used (złoty medal, złote…)'}
+      - name: euro_bare
+        re: '(?<![\w-])euro(?![\w-])'
+        cs: true
+        amb: true
+        # AMBIGUOUS: lower-case "euro" – currency/amount (excluded when preceded by number/mln/mld/tys/…), football "Euro/EURO" is excluded by case-sensitivity
+        not_before: '(?:\d|\bw|\bkredyt\w*\s+w|\bbanknot\w*|\bbilion\w*|\bbilon\w*|\bmln|\bmld|\bbln|\btys\.?|\bmilion\w*|\bmiliard\w*|\btysi\w+|\bsetek|\bdziesiąt\w*)\s*(?:\w+\s+)?$'
+        not_after: '^\s*(?:20\d\d|\d)'
+        note: 'bare "euro" (case-sensitive lower-case) without amount context; also catches #euro hashtags in lower case'
+
+  ets:
+    description: EU Emissions Trading System (ETS/ETS2) and carbon-cost debate
+    terms:
+      - {name: ETS_abbr,       re: '(?:\bETS\b|(?i:#ets)\b)', cs: true, note: 'case-sensitive: ETS / EU ETS / #ets (collides with Euro Truck Simulator, rare)'}
+      - {name: ETS2,           re: '(?:\bETS\s?-?2\b|(?i:#ets2)\b)', cs: true, note: 'ETS2 (collision: Euro Truck Simulator 2 – negligible for MEPs)'}
+      - {name: system_handlu_emisjami, re: '\bsystem\w*\s+handlu\s+(?:uprawnieniami|emisjami|przydziałami)|\b(?:handl\w*|handel)\s+(?:uprawnieniami|emisjami)\b'}
+      - {name: uprawnienia_do_emisji, re: '\buprawnie\w+\s+do\s+emisji\b|\bopłat\w*\s+(?:za\s+)?emisj\w+\s+(?:CO2|dwutlenku\s+węgla)'}
+      - {name: emission_trading, re: '\bemissions?\s+trading\b'}
+      - name: podatek_od
+        re: '\bpodat\w+\s+(?:od|za)\s+(?:kot\w*|kotł\w*|ogrzewani\w*|emisj\w+|oddychani\w*|CO2)\b'
+        amb: true
+        note: 'AMBIGUOUS: ETS2 slogans (podatek od kotów/kotłów/ogrzewania/oddychania); "podatek od aut" removed: it was KPO car-tax talk, not ETS'
+      - {name: carbon_tax,     re: '\bcarbon\s+(?:tax|price|pricing|market)\b|\bpodat\w+\s+węglow\w+|\bopłat\w+\s+klimatyczn\w+', amb: true, note: 'AMBIGUOUS: carbon pricing in general'}
+
+  rosja:
+    description: Russia
+    terms:
+      - {name: rosja,          re: '\brosj(?:a|i|ą|ę|o)\b|\brosjan\w*', note: 'Rosja/Rosji/Rosją/Rosję/Rosjanie/Rosjan'}
+      - {name: rosyjski,       re: '\b(?:pro|anty|post)?rosyjsk\w*', note: 'rosyjski/prorosyjski/antyrosyjski'}
+      - {name: putin,          re: '\bputin\w*|\bputinizm\w*'}
+      - {name: kreml,          re: '\bkreml\w*|\bkremlin\b'}
+      - {name: moskiewski,     re: '\bmoskiewsk\w*'}
+      - {name: russia_en,      re: '\brussia\w*|\brussian\w*'}
+      - {name: lawrow_miedwiediew, re: '\b[łl]awrow\w*|\bmiedwiediew\w*|\bmedvedev\b|\blavrov\b'}
+      - {name: moskwa,         re: '\bmoskw\w*|\bmoscow\b', amb: true, note: 'AMBIGUOUS: city vs Russian state metonym'}
+      - {name: ruski,          re: '\bruski\w*|\bruscy\b', amb: true, note: 'AMBIGUOUS/pejorative; false positives like "ruskie pierogi"'}
+
+  ukraina:
+    description: Ukraine / war in Ukraine
+    terms:
+      - {name: ukraina,        re: '\bukrain\w*', note: 'Ukraina/Ukrainy/Ukrainie/Ukrainę/Ukraine/Ukrainian/#Ukraina/Ukrainiec'}
+      - {name: ukrainski,      re: '\bukrai[ńn]\w+', note: 'ukraiński/Ukraińcy/Ukraińców/ukraińskich'}
+      - {name: zelenski,       re: '\bzełensk\w*|\bzelensk\w*', note: 'Zełenski, Zełenskiego, Zelensky(y)'}
+      - {name: kijow,          cs: true, re: '\b(?:Kij(?:ów|owa|owie|owem|owu)|KIJ(?:ÓW|OW\w*))(?!\w)|\b[Kk]ij(?:owa|owie|owem|owu)(?!\w)|\b[Kk]ijowsk\w*|\b(?:[Kk]yiv|[Kk]iev|KYIV|KIEV)\b', note: 'Kijów jako miasto: wielka litera (Kijów/Kijowa/Kijowie/Kijowem/Kijowu), kijowski; małe „kijów” (dopełniacz lm od „kij”) pomijane'}
+      - {name: donbas,         re: '\bdonbas\w*|\bdonieck\w*|\bcharków\w*|\bmariupol\w*', note: 'Donbas/Donieck/Charków/Mariupol (war geography)'}
+
+  zielony_lad:
+    description: European Green Deal / climate-neutrality policy package
+    terms:
+      - {name: zielony_lad,    re: '\bzielon(?:y|ego|emu|ym)[\s_-]*[łl]ad(?:u|em|zie)?\b', note: 'Zielony Ład (all cases), #ZielonyLad, #ZielonyŁad'}
+      - {name: green_deal,     re: '\b(?:european\s+)?green[\s_-]*deal\b'}
+      - {name: fit_for_55,     re: '\bfit[\s_-]*for[\s_-]*55\b'}
+      - {name: neutralnosc_klimatyczna, re: '\bneutralno\w*\s+klimatyczn\w*|\bclimate[\s-]+neutral\w*'}
+      - {name: pakiet_klimatyczny, re: '\bpakiet\w*\s+klimatyczn\w*|\bpakiet\w*\s+klimatyczno-energetyczn\w*', amb: true, note: 'AMBIGUOUS: may refer to older climate packages'}
+      - {name: polityka_klimatyczna, re: '\bpolityk\w*\s+klimatyczn\w*|\bzielon\w+\s+transformacj\w*', amb: true, note: 'AMBIGUOUS/broad: climate policy in general, not necessarily the Green Deal'}

@@ -1,0 +1,13 @@
+# Example codebook for hand-coding / model-coding comparisons. Replace with your own scheme.
+version: v1
+dimensions:
+  stance:
+    title: "Stance towards the EU"
+    values: [supportive, pragmatic, critical, neutral_informational, not_applicable]
+  target:
+    title: "Target of criticism"
+    values: [principle, practice, future_plans, none]
+  frames:
+    title: "Frame"
+    values: [sovereignty, identity, economy, security, rule_of_law, other, none]
+    max_labels: 2

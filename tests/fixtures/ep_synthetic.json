@@ -1,0 +1,131 @@
+{
+ "persons": [
+  {
+   "id": "person/900001",
+   "type": "Person",
+   "identifier": "900001",
+   "label": "Anna TESTOVA",
+   "familyName": "Testova",
+   "givenName": "Anna",
+   "hasGender": "http://publications.europa.eu/resource/authority/human-sex/FEMALE",
+   "hasMembership": [
+    {
+     "organization": "org/ep-10",
+     "role": "def/ep-roles/MEMBER_PARLIAMENT",
+     "membershipClassification": null,
+     "memberDuring": {
+      "startDate": "2024-07-16"
+     }
+    },
+    {
+     "organization": "org/ep-9",
+     "role": "def/ep-roles/MEMBER_PARLIAMENT",
+     "membershipClassification": null,
+     "memberDuring": {
+      "startDate": "2019-07-02",
+      "endDate": "2024-07-15"
+     }
+    },
+    {
+     "organization": "org/9001",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/EU_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2024-07-16"
+     }
+    },
+    {
+     "organization": "org/9101",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/NATIONAL_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2024-07-16",
+      "endDate": "2025-03-31"
+     }
+    },
+    {
+     "organization": "org/9102",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/NATIONAL_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2025-04-01"
+     }
+    },
+    {
+     "organization": "org/8001",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/EU_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2019-07-02",
+      "endDate": "2024-07-15"
+     }
+    }
+   ],
+   "hasEmail": "mailto:should.be.discarded@example.org"
+  },
+  {
+   "id": "person/900002",
+   "type": "Person",
+   "identifier": "900002",
+   "label": "Bruno EXEMPLAR",
+   "familyName": "Exemplar",
+   "givenName": "Bruno",
+   "hasGender": "http://publications.europa.eu/resource/authority/human-sex/MALE",
+   "hasMembership": [
+    {
+     "organization": "org/ep-10",
+     "role": "def/ep-roles/MEMBER_PARLIAMENT",
+     "membershipClassification": null,
+     "memberDuring": {
+      "startDate": "2024-07-16",
+      "endDate": "2025-01-31"
+     }
+    },
+    {
+     "organization": "org/9002",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/EU_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2024-07-16",
+      "endDate": "2024-12-31"
+     }
+    },
+    {
+     "organization": "org/9003",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/EU_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2025-01-01",
+      "endDate": "2025-01-31"
+     }
+    },
+    {
+     "organization": "org/9101",
+     "role": "def/ep-roles/MEMBER",
+     "membershipClassification": "def/ep-entities/NATIONAL_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2024-07-16",
+      "endDate": "2025-01-31"
+     }
+    },
+    {
+     "organization": "org/9002",
+     "role": "def/ep-roles/OBSERVER",
+     "membershipClassification": "def/ep-entities/EU_POLITICAL_GROUP",
+     "memberDuring": {
+      "startDate": "2024-07-16"
+     }
+    }
+   ],
+   "hasEmail": "mailto:should.be.discarded@example.org"
+  }
+ ],
+ "labels": {
+  "org/9001": "PPE",
+  "org/9002": "S&D",
+  "org/9003": "NI",
+  "org/9101": "Party One",
+  "org/9102": "Party Two",
+  "org/8001": "ECR"
+ }
+}

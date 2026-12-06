@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "meps-x: a research toolkit for Members of the European Parliament on X"
+type: software
+authors:
+  - family-names: Choros
+    given-names: Błażej
+    email: blazjus@gmail.com
+version: 0.1.0
+date-released: "2026-12-05"
+license: MIT
+repository-code: "https://github.com/cypheus-dev/meps-x"
+keywords:
+  - European Parliament
+  - social media
+  - political communication
+  - content analysis
+  - inter-coder agreement
+abstract: >-
+  Toolkit to build a roster of MEPs with EP-group and national-party history from EP Open Data,
+  ingest their posts through a pluggable source adapter (reference implementation for the X API v2),
+  tag topics with dictionaries, and run a blind hand-coding workflow with inter-coder agreement
+  statistics. Developed with AI assistance (Grok).

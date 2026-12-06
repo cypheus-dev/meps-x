@@ -1,0 +1,23 @@
+# Minimal English example dictionary. See topics.py for the format.
+topics:
+  eu:
+    description: European Union and its institutions
+    terms:
+      - {name: EU_abbr, re: '(?:\bEU\b|(?i:#eu)\b)', cs: true}
+      - {name: european_union, re: '\beuropean\s+union\b'}
+      - {name: european_commission, re: '\beuropean\s+commission\b'}
+      - name: brussels
+        re: '\bbrussels\b'
+        amb: true
+        not_before: '\b[iI]n\s*$'
+        note: 'ambiguous: city vs EU metonym; "in Brussels" excluded'
+  euro:
+    description: Common currency
+    terms:
+      - {name: eurozone, re: '\beuro-?zone\b|\beurozone\b'}
+      - {name: euro_adoption, re: '\b(?:adopt|adoption of|joining)\s+(?:the\s+)?euro\b'}
+  russia:
+    description: Russia
+    terms:
+      - {name: russia, re: '\brussia\w*'}
+      - {name: kremlin, re: '\bkremlin\b'}

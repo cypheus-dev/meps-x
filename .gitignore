@@ -1,0 +1,35 @@
+# secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+.secrets/
+# data: never commit posts, X user data, API responses, coding sheets
+data/
+raw/
+ep_raw/
+exports/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.csv
+!tests/fixtures/*.csv
+!examples/*.csv
+*.xlsx
+*.zip
+*.log
+*.bak
+*.bak*
+bak_*/
+# python
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
