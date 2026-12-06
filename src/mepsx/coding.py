@@ -477,8 +477,18 @@ def write_disagreements(diffs: list[dict], path: str | Path, texts: dict | None 
             ])
 
 
+def meta_for_posts(meta: dict[str, dict], ids) -> dict[str, dict]:
+    """Keep metadata for the posts in this comparison. Other rows for the same coder stay out of the report."""
+    wanted = set(ids)
+    return {pid: row for pid, row in meta.items() if pid in wanted}
+
+
 def reproducibility_note(meta: dict[str, dict]) -> str:
-    """Markdown lines describing model id, prompt version and codebook hash, when meta exists."""
+    """Markdown lines describing model id, prompt version and codebook hash, when meta exists.
+
+    Pass only the posts being compared (see :func:`meta_for_posts`). Rows for other posts coded by the
+    same coder would otherwise be listed as if they belonged to this sample.
+    """
     if not meta:
         return ""
 

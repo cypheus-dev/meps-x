@@ -416,6 +416,19 @@ def test_v11_csv_imports_and_agrees_with_a_human_coding(tmp_path):
     assert "grok-4.7" in note and "sha256" in note
 
 
+def test_reproducibility_note_ignores_other_posts_by_the_same_coder():
+    meta = {
+        "101": {"model": "grok-4.7", "prompt_version": "1", "codebook_sha256": "aaa",
+                "temperature": 0, "coded_at": "2026-12-06T00:00:00+00:00"},
+        "999": {"model": "other-model", "prompt_version": "9", "codebook_sha256": "bbb",
+                "temperature": 1, "coded_at": "1999-01-01T00:00:00+00:00"},
+    }
+    scoped = coding.meta_for_posts(meta, ["101"])
+    note = coding.reproducibility_note(scoped)
+    assert "grok-4.7" in note and "aaa" in note
+    assert "other-model" not in note and "bbb" not in note and "1999" not in note
+
+
 def test_gives_up_when_every_response_is_invalid(tmp_path):
     cb, yaml_path, text_path = _cb(tmp_path, TINY)
     bad = _completion(_filled(cb, "p1", mood="nope"))
