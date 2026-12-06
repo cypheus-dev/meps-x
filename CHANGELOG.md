@@ -14,7 +14,8 @@ First release of meps-x, a research toolkit for studying Members of the European
   and `reasoning_effort` high, and writes a CSV that imports into the same agreement step.
   The prompt omits codebook chapter 10 and sends opaque post indices instead of platform ids.
   Runs store the model id, codebook hash, prompt version 2 and timestamp, cache results
-  (the cache key includes batch size), and can estimate cost with `--dry-run`.
+  (the cache key includes batch size and, above 1, the ordered batch), and can estimate cost with `--dry-run`.
+  `--batch-size` greater than 1 prints a warning; use 1 for a coding compared with humans.
   Blame on the v1.1 scheme is capped at three labels, matching the hand sheet.
   `coding agree --sheet-format owner` reads the Polish hand sheet; `coding export-owner` writes the
   wide SQLite table the private agreement script reads. `coding agree` on a toolkit sheet is the
@@ -23,8 +24,13 @@ First release of meps-x, a research toolkit for studying Members of the European
   (stance toward the EU, target of critique, frame, direction of integration, Polexit discourse
   function, blame attribution, sentiment toward the EU and toward Russia, confidence, justification).
 * CSV re-import clears a label when the cell is empty and leaves it when the column is absent, for every
-  dimension including multi-value frames and blame. A new model id is not attached to a label the file
-  did not restate.
+  dimension including multi-value frames and blame. A short row or a row with extra fields is rejected
+  before any write. A model import that changes a label must restate model, codebook hash, prompt version,
+  reasoning effort, temperature and timestamp together; a partial set, or a label change with no model
+  columns on a coding that already has them, is rejected.
+* The Polish sheet adapter requires the pilot headers and reads an Excel hyperlink when the cell text
+  is not a status URL. `coding export-owner` checks the header, requires a data row, and only then
+  replaces that coder's rows in one transaction.
 * An LLM coder still has to be validated against human coding before its labels are used as a measure.
 
 The repository contains code only: no posts, no X user data, and no API keys.

@@ -102,7 +102,9 @@ the agreement step already imports. The prose codebook and the YAML label set ar
 the label lists are not hard-coded. Temperature is fixed at 0 and `reasoning_effort` is sent as `high`
 (the grok-4.7 default; reasoning stays on). Each row stores the model id returned by the API, the codebook
 sha256, prompt version `2` and a UTC timestamp. Successful calls are cached under `data/xai_cache/`
-(git-ignored). The cache key includes the batch size, so a coding made at another batch size is not reused.
+(git-ignored). The cache key includes the batch size and, when that size is greater than 1, an ordered
+hash of the posts in the request. A coding made beside one post is not reused beside another. A batch is
+read from the cache only when every post in it hits; otherwise the whole batch is sent again.
 
 ```bash
 export XAI_API_KEY=...          # https://console.x.ai  — put it in .env, never commit it
@@ -128,10 +130,13 @@ mepsx coding agree exports/coding/coding_sheet.xlsx --coder xai \
 `--codebook-text` defaults to the YAML path with a `.md` suffix when that file exists. The CSV plugs into
 `coding import`: one column per dimension (multi-label values joined with `;`), plus `confidence`,
 `justification`, `rt` and the reproducibility fields. An empty cell deletes that label for the post
-and coder. A column left out of the file leaves the stored label unchanged. A new model id is stored
-only when every label that remains had its column in the file, so a previous run's label is not
-attributed to the new model. `coding agree` then reports Cohen's kappa, Krippendorff's alpha,
-per-class F1 and writes `agreement_report_disagreements.csv`.
+and coder. A column left out of the file leaves the stored label unchanged. Every data row must have
+one field per header column: a short row is rejected, and nothing is written. A model row must carry
+model, codebook hash, prompt version, reasoning effort, temperature and `coded_at` together. If a later
+file changes a label and omits that set, the import is rejected, so a previous run's model is not left
+on the new labels. Human codings that never stored model provenance can still change labels without it.
+`coding agree` then reports Cohen's kappa, Krippendorff's alpha, per-class F1 and writes
+`agreement_report_disagreements.csv`.
 
 From the input file, the request carries `text`, `referenced_text` and `referenced_type`, plus an opaque
 index in place of `post_id`. The real id is mapped back locally after the response. A party or MEP name
@@ -153,9 +158,12 @@ input cost and can hurt coding quality — the default batch size is 1.
 **Which agreement path.** `mepsx coding agree` on a sheet from `mepsx coding sheet` is the canonical
 metric for this release: slug labels, long-format `codings`, every paired post, `(none)` where a single
 label is missing, frames and blame compared as sets. The pilot hand sheet (`Kodowanie`, Polish display
-labels, `Wina 1`–`Wina 3`) is read with `mepsx coding agree --sheet-format owner`. `mepsx coding
-export-owner` writes the wide SQLite table the private `agreement.py` reads (default coder
-`model_v1_1`). That script scores Polexit function on posts where someone coded it, scores direction of
+labels, `Wina 1`–`Wina 3`) is read with `mepsx coding agree --sheet-format owner`. The header must
+match those columns (`Rama 1`, not `Ramy 1`); a missing dimension is an error. A link cell whose
+display text is not a URL is read from the hyperlink target. `mepsx coding export-owner` writes the
+wide SQLite table the private `agreement.py` reads (default coder `model_v1_1`) only after the CSV
+header matches the wide columns and the file has at least one data row. That script scores Polexit
+function on posts where someone coded it, scores direction of
 integration where both coders filled it, and also scores the first-listed frame and the first-listed
 blame. Quote one path with the result; the two sets of figures describe different samples.
 
@@ -166,7 +174,8 @@ high and the cache make a re-run repeatable; they do not make the coder valid, a
 still vary. Grok has been trained on X, so a public post can still be recognisable from its text. Keep
 the human sheet blind (`coding sheet` never writes model labels into it). Report the model id, codebook
 hash, prompt version and reasoning effort with any result. Prefer `--batch-size 1` (the default) for a
-coding you will compare with humans: the cache does not record which other posts shared the request.
+coding you will compare with humans. The cache records which posts shared the request, and the CLI
+warns when `--batch-size` is greater than 1, because those neighbours still change the coding.
 
 ## Architecture
 

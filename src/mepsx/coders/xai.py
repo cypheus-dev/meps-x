@@ -598,33 +598,52 @@ def _completion_from(payload: dict, requested: str) -> Completion:
     return Completion(content=content, model=str(payload.get("model") or requested), usage=payload.get("usage") or {})
 
 
-def _cache_key(requested_model: str, codebook_sha256: str, schema_sha: str, post: PostToCode,
-               batch_size: int) -> str:  # fmt: skip
-    """Identity of one cached coding.
-
-    ``batch_size`` is included because a multi-post request is a different prompt.
-    The other posts in that request are not: a later run at the same batch size can
-    reuse a coding that was made next to different neighbours. Prefer the default
-    batch size of 1 when the coding will be compared with humans.
-    """
+def _batch_fingerprint(group: list[PostToCode]) -> str:
+    """Ordered identity of the posts that share one request."""
     blob = json.dumps(
-        {
-            "model": requested_model,
-            "temperature": TEMPERATURE,
-            "reasoning_effort": REASONING_EFFORT,
-            "prompt_version": PROMPT_VERSION,
-            "instructions_sha256": hashlib.sha256(SYSTEM_INSTRUCTIONS.encode("utf-8")).hexdigest(),
-            "codebook_sha256": codebook_sha256,
-            "schema_sha256": schema_sha,
-            "batch_size": batch_size,
-            "post_id": post.post_id,
-            "text": post.text,
-            "referenced_text": post.referenced_text,
-            "referenced_type": post.referenced_type,
-        },
+        [
+            {
+                "post_id": post.post_id,
+                "text": post.text,
+                "referenced_text": post.referenced_text,
+                "referenced_type": post.referenced_type,
+            }
+            for post in group
+        ],
         ensure_ascii=False,
         sort_keys=True,
     )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _cache_key(requested_model: str, codebook_sha256: str, schema_sha: str, post: PostToCode,
+               batch_size: int, batch_fingerprint: str | None = None) -> str:  # fmt: skip
+    """Identity of one cached coding.
+
+    ``batch_size`` is included because a multi-post request is a different prompt.
+    For ``batch_size`` > 1 the key also includes an ordered hash of the requested
+    batch, so a coding made beside post B is not reused beside post C. A requested
+    batch is taken from the cache only when every post in it hits; otherwise the
+    whole batch is sent again. Prefer ``--batch-size 1`` when the coding will be
+    compared with humans: the neighbours still change the coding.
+    """
+    payload = {
+        "model": requested_model,
+        "temperature": TEMPERATURE,
+        "reasoning_effort": REASONING_EFFORT,
+        "prompt_version": PROMPT_VERSION,
+        "instructions_sha256": hashlib.sha256(SYSTEM_INSTRUCTIONS.encode("utf-8")).hexdigest(),
+        "codebook_sha256": codebook_sha256,
+        "schema_sha256": schema_sha,
+        "batch_size": batch_size,
+        "post_id": post.post_id,
+        "text": post.text,
+        "referenced_text": post.referenced_text,
+        "referenced_type": post.referenced_type,
+    }
+    if batch_size > 1:
+        payload["batch_fingerprint"] = batch_fingerprint or ""
+    blob = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
@@ -798,14 +817,22 @@ def code_posts(
     schema_sha = schema_sha256(cb)
     version = str(cb.get("version", ""))
     cached_records: dict[str, CodingRecord] = {}
-    pending: list[PostToCode] = []
-    for post in posts:
-        key = _cache_key(model, codebook_sha256, schema_sha, post, batch_size)
-        hit = read_cache(cache, key, post.post_id)
-        if hit is not None:
-            cached_records[post.post_id] = _record_from_cache(hit, model, version)
+    pending_groups: list[list[PostToCode]] = []
+    for group in _batches(posts, batch_size):
+        fingerprint = _batch_fingerprint(group) if batch_size > 1 else None
+        hits: dict[str, CodingRecord] = {}
+        for post in group:
+            key = _cache_key(model, codebook_sha256, schema_sha, post, batch_size, fingerprint)
+            hit = read_cache(cache, key, post.post_id)
+            if hit is None:
+                hits = {}
+                break
+            hits[post.post_id] = _record_from_cache(hit, model, version)
+        if len(hits) == len(group):
+            cached_records.update(hits)
         else:
-            pending.append(post)
+            pending_groups.append(group)
+    pending = [post for group in pending_groups for post in group]
     in_price, out_price, price_note = lookup_prices(model, input_usd_per_mtok, output_usd_per_mtok)
     estimate = estimate_cost(
         pending, codebook_text=codebook_text, cb=cb, model=model, codebook_sha256=codebook_sha256,
@@ -817,9 +844,9 @@ def code_posts(
     if pending and client is None:
         raise ConfigError("No xAI API key. Set XAI_API_KEY (see .env.example).")
     fresh: dict[str, CodingRecord] = {}
-    if pending:
+    if pending_groups:
         system = system_message(codebook_text, codebook_sha256, version)
-        groups = _batches(pending, batch_size)
+        groups = pending_groups
 
         def worker(group: list[PostToCode]) -> list[CodingRecord]:
             return _code_batch(
@@ -882,6 +909,7 @@ def _code_batch(group, *, client: XaiClient, cb, model, system, codebook_sha256,
             continue
         coded_at = _now()
         records = []
+        fingerprint = _batch_fingerprint(group) if batch_size > 1 else None
         for (_token, post), norm in zip(pairs, normalised, strict=True):
             norm["post_id"] = post.post_id
             record = {
@@ -896,7 +924,13 @@ def _code_batch(group, *, client: XaiClient, cb, model, system, codebook_sha256,
                 "coded_at": coded_at,
                 "coding": norm,
             }
-            write_cache(cache_dir, _cache_key(model, codebook_sha256, schema_sha, post, batch_size), record)
+            if fingerprint is not None:
+                record["batch_fingerprint"] = fingerprint
+            write_cache(
+                cache_dir,
+                _cache_key(model, codebook_sha256, schema_sha, post, batch_size, fingerprint),
+                record,
+            )
             records.append(CodingRecord(
                 post_id=post.post_id, labels=norm["labels"], rt=norm["rt"], confidence=norm["confidence"],
                 justification=norm["justification"], model=completion.model, requested_model=model,

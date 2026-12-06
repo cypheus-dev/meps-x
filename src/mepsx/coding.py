@@ -275,9 +275,11 @@ def labels_from_csv_row(row: dict, cb: dict) -> dict[str, str]:
     return out
 
 
-# Provenance that says which run produced the labels. A later import must not attach a new
-# value of one of these to a label whose column was left out of the file.
-_PROVENANCE = ("model", "codebook_sha256", "prompt_version", "reasoning_effort", "temperature")
+# Provenance that says which run produced the labels. A model row must carry every one of
+# these, including the timestamp, and they are written together. A later import must not
+# attach a new value of one of them to a label whose column was left out of the file.
+_MODEL_COLUMNS = ("model", "codebook_sha256", "prompt_version", "reasoning_effort", "temperature")
+_RUN_COLUMNS = (*_MODEL_COLUMNS, "coded_at")
 
 
 def _provenance_value(column: str, raw) -> str | float | None:
@@ -297,7 +299,7 @@ def _stored_provenance(stored, column: str):
     return str(stored[column])
 
 
-def _reject_provenance_mismatch(con: sqlite3.Connection, pid: str, coder: str, row: dict) -> None:
+def _reject_provenance_mismatch(con: sqlite3.Connection, pid: str, coder: str, row: dict, run: dict) -> None:
     """Refuse a row that would describe a kept label with a different model (or other run id)."""
     kept = [
         r["dimension"]
@@ -307,12 +309,7 @@ def _reject_provenance_mismatch(con: sqlite3.Connection, pid: str, coder: str, r
     if not kept:
         return
     stored = con.execute("SELECT * FROM coding_meta WHERE post_id=? AND coder=?", (pid, coder)).fetchone()
-    changed = []
-    for column in _PROVENANCE:
-        if column not in row:
-            continue
-        if _provenance_value(column, row.get(column)) != _stored_provenance(stored, column):
-            changed.append(column)
+    changed = [column for column in _RUN_COLUMNS if run[column] != _stored_provenance(stored, column)]
     if not changed:
         return
     raise ValueError(
@@ -322,46 +319,159 @@ def _reject_provenance_mismatch(con: sqlite3.Connection, pid: str, coder: str, r
     )
 
 
+def _stored_is_model(stored) -> bool:
+    return stored is not None and any(stored[column] not in (None, "") for column in _MODEL_COLUMNS)
+
+
+def _row_changes_labels(con: sqlite3.Connection, pid: str, coder: str, row: dict, cb: dict) -> bool:
+    stored = {
+        r["dimension"]: r["value"]
+        for r in con.execute("SELECT dimension, value FROM codings WHERE post_id=? AND coder=?", (pid, coder))
+    }
+    for name, dim in cb["dimensions"].items():
+        if name not in row:
+            continue
+        raw = row[name].strip()
+        if not raw:
+            if stored.get(name):
+                return True
+            continue
+        if parsed_label(name, raw, dim, pid) != (stored.get(name) or ""):
+            return True
+    return False
+
+
+def coding_csv_rows(csv_path: str | Path) -> tuple[list[str], list[tuple[int, dict[str, str]]]]:
+    """Read a codings CSV. Every data row must have one field per header column.
+
+    ``csv.DictReader`` fills a short row with ``None``. That is not an empty cell: an empty
+    cell is a real empty string, and only that deletes a stored label. Extra fields are
+    rejected as well. Blank lines are skipped. Record numbers count the header as row 1.
+    """
+    path = Path(csv_path)
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.reader(handle)
+        try:
+            header = next(reader)
+        except StopIteration as exc:
+            raise ValueError(f"{path.name} is empty") from exc
+        header = [cell.strip() for cell in header]
+        if not any(header):
+            raise ValueError(f"{path.name} has an empty header")
+        if any(not name for name in header):
+            raise ValueError(f"{path.name} has an empty column name")
+        dupes = sorted({name for name in header if header.count(name) > 1})
+        if dupes:
+            raise ValueError(f"{path.name} repeats column(s): {', '.join(dupes)}")
+        if "post_id" not in header:
+            raise ValueError(f"{path.name} is missing a post_id column")
+        width = len(header)
+        bad: list[str] = []
+        rows: list[tuple[int, dict[str, str]]] = []
+        for record_no, fields in enumerate(reader, start=2):
+            if not fields or not any(cell.strip() for cell in fields):
+                continue
+            if len(fields) != width:
+                bad.append(f"row {record_no} has {len(fields)}")
+                continue
+            rows.append((record_no, dict(zip(header, fields, strict=True))))
+        if bad:
+            listed = ", ".join(bad)
+            raise ValueError(
+                f"{path.name}: {listed}; the header has {width} columns ({', '.join(header)}). "
+                "A short row is not an empty cell, and extra fields are rejected. Nothing was written."
+            )
+    return header, rows
+
+
+def _complete_run_meta(row: dict, pid: str, lineno: int) -> dict | None:
+    """The six run fields, or ``None`` when the row is not a model coding.
+
+    A row that names any of model, codebook hash, prompt version, reasoning effort or
+    temperature must name all six, including ``coded_at``. An empty member is missing.
+    """
+    if not any(column in row for column in _MODEL_COLUMNS):
+        return None
+    missing = [column for column in _RUN_COLUMNS if not str(row.get(column) or "").strip()]
+    if missing:
+        raise ValueError(
+            f"CSV row {lineno} (post {pid}) records model provenance but is missing "
+            f"{', '.join(missing)}. Include model, codebook_sha256, prompt_version, "
+            "reasoning_effort, temperature and coded_at together. "
+            "A later import must not keep one of those fields from the previous run. Nothing was written."
+        )
+    parsed = {column: str(row[column]).strip() for column in _RUN_COLUMNS}
+    try:
+        temperature = float(parsed["temperature"])
+    except ValueError as exc:
+        raise ValueError(
+            f"CSV row {lineno} (post {pid}) has temperature {parsed['temperature']!r}"
+        ) from exc
+    parsed["temperature"] = temperature
+    return parsed
+
+
 # --------------------------------------------------------------------------- codings table
 def import_codings(con: sqlite3.Connection, csv_path: str | Path, coder: str, cb: dict) -> int:
     """CSV: post_id + one column per dimension (multi-label values joined with ';').
 
-    A column that is present and empty deletes the stored label for that post, coder and dimension.
-    A column that is absent leaves the stored label as it is. Re-importing under the same ``--coder``
-    with a new model id updates ``coding_meta`` only when every kept label's column is in the file,
-    so an old label is not described as the new model's.
+    A column that is present and empty (a real empty string) deletes the stored label for that
+    post, coder and dimension. A column that is absent leaves the stored label as it is. A short
+    row, whose missing cells would otherwise arrive as ``None``, is rejected before any write,
+    as is a row with extra fields. The error names every bad record number.
 
-    Optional columns written by the xAI coder (model, codebook_sha256, prompt_version, temperature,
-    reasoning_effort, confidence, justification / uzasadnienie, rt, coded_at, coder) are stored in
-    ``coding_meta``. ``coded_at`` is kept when the CSV has it, so a re-import does not rewrite the
-    coding timestamp. A provenance column that is absent is left as stored.
+    A row that includes a model, codebook hash, prompt version, reasoning effort or temperature
+    must include all of those plus ``coded_at``. The six fields replace the stored set together.
+    If the row changes any label and the stored coding already has model provenance, but the CSV
+    has none of those columns, the import is rejected. Human codings that never stored model
+    provenance can still change labels without it. Confidence, justification and ``rt`` still
+    merge on their own.
     """
+    _header, rows = coding_csv_rows(csv_path)
+    for lineno, row in rows:
+        pid = row["post_id"].strip()
+        if not pid:
+            raise ValueError(f"CSV row {lineno} is missing post_id")
+        _complete_run_meta(row, pid, lineno)
+        for name, dim in cb["dimensions"].items():
+            if name in row and row[name].strip():
+                parsed_label(name, row[name].strip(), dim, pid)
     now = dt.datetime.now().isoformat(timespec="seconds")
     n = 0
-    with open(csv_path, newline="", encoding="utf-8-sig") as f, con:
-        for row in csv.DictReader(f):
-            pid = (row.get("post_id") or "").strip()
-            if not pid:
-                raise ValueError("CSV row is missing post_id")
-            got_coder = (row.get("coder") or "").strip()
+    with con:
+        for lineno, row in rows:
+            pid = row["post_id"].strip()
+            got_coder = row.get("coder", "").strip() if "coder" in row else ""
             if got_coder and got_coder != coder:
                 raise ValueError(
-                    f"CSV coder {got_coder!r} does not match --coder {coder!r} (post {pid})"
+                    f"CSV row {lineno}: coder {got_coder!r} does not match --coder {coder!r} (post {pid})"
                 )
-            got_version = (row.get("codebook_version") or "").strip()
+            got_version = row.get("codebook_version", "").strip() if "codebook_version" in row else ""
             if got_version and got_version != str(cb["version"]):
                 raise ValueError(
-                    f"codebook_version {got_version!r} does not match codebook {cb['version']} (post {pid})"
+                    f"CSV row {lineno}: codebook_version {got_version!r} does not match "
+                    f"codebook {cb['version']} (post {pid})"
                 )
-            _reject_provenance_mismatch(con, pid, coder, row)
-            if "coded_at" in row and (row.get("coded_at") or "").strip():
-                coded_at = str(row["coded_at"]).strip()
+            run = _complete_run_meta(row, pid, lineno)
+            stored = con.execute(
+                "SELECT * FROM coding_meta WHERE post_id=? AND coder=?", (pid, coder)
+            ).fetchone()
+            if run is None and _row_changes_labels(con, pid, coder, row, cb) and _stored_is_model(stored):
+                raise ValueError(
+                    f"CSV row {lineno} (post {pid}) changes labels but has no model, codebook_sha256, "
+                    "prompt_version, reasoning_effort or temperature. The stored coding already records "
+                    f"model {stored['model']!r}; keeping that provenance on the new labels would mix two runs. "
+                    "Repeat the full provenance columns. Nothing was written."
+                )
+            if run is not None:
+                _reject_provenance_mismatch(con, pid, coder, row, run)
+                coded_at = str(run["coded_at"])
             else:
                 coded_at = now
             for name, dim in cb["dimensions"].items():
                 if name not in row:
                     continue
-                raw = (row.get(name) or "").strip()
+                raw = row[name].strip()
                 if not raw:
                     con.execute(
                         "DELETE FROM codings WHERE post_id=? AND coder=? AND dimension=?",
@@ -372,15 +482,9 @@ def import_codings(con: sqlite3.Connection, csv_path: str | Path, coder: str, cb
                 con.execute(
                     "INSERT OR REPLACE INTO codings(post_id, coder, dimension, value, codebook_version, coded_at) "
                     "VALUES(?,?,?,?,?,?)", (pid, coder, name, value, cb["version"], coded_at))  # fmt: skip
-            _import_meta(con, row, coder, cb, coded_at)
+            _import_meta(con, row, coder, cb, coded_at, run)
             n += 1
     return n
-
-
-_META_COLUMNS = (
-    "model", "codebook_sha256", "prompt_version", "temperature", "reasoning_effort",
-    "confidence", "justification", "rt", "coded_at",
-)
 
 
 def _meta_from_row(row: dict, column: str, pid: str):
@@ -414,10 +518,11 @@ def _meta_from_row(row: dict, column: str, pid: str):
 _ABSENT = object()
 
 
-def _import_meta(con: sqlite3.Connection, row: dict, coder: str, cb: dict, coded_at: str) -> None:
-    pid = (row.get("post_id") or "").strip()
-    incoming = {column: _meta_from_row(row, column, pid) for column in _META_COLUMNS}
-    if all(value is _ABSENT for value in incoming.values()):
+def _import_meta(con: sqlite3.Connection, row: dict, coder: str, cb: dict, coded_at: str,
+                 run: dict | None) -> None:  # fmt: skip
+    pid = row["post_id"].strip()
+    incoming = {column: _meta_from_row(row, column, pid) for column in ("confidence", "justification", "rt")}
+    if run is None and all(value is _ABSENT for value in incoming.values()):
         return
     stored = con.execute("SELECT * FROM coding_meta WHERE post_id=? AND coder=?", (pid, coder)).fetchone()
 
@@ -429,14 +534,26 @@ def _import_meta(con: sqlite3.Connection, row: dict, coder: str, cb: dict, coded
             return stored[column]
         return value
 
-    stamped = pick("coded_at") or coded_at
+    if run is not None:
+        model = run["model"]
+        digest = run["codebook_sha256"]
+        prompt = run["prompt_version"]
+        temperature = run["temperature"]
+        effort = run["reasoning_effort"]
+        stamped = run["coded_at"]
+    else:
+        model = None if stored is None else stored["model"]
+        digest = None if stored is None else stored["codebook_sha256"]
+        prompt = None if stored is None else stored["prompt_version"]
+        temperature = None if stored is None else stored["temperature"]
+        effort = None if stored is None else stored["reasoning_effort"]
+        stamped = stored["coded_at"] if stored is not None and stored["coded_at"] else coded_at
     con.execute(
         "INSERT OR REPLACE INTO coding_meta(post_id, coder, model, codebook_sha256, prompt_version, "
         "codebook_version, coded_at, temperature, reasoning_effort, confidence, justification, rt) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        (pid, coder, pick("model"), pick("codebook_sha256"), pick("prompt_version"), str(cb["version"]),
-         stamped, pick("temperature"), pick("reasoning_effort"), pick("confidence"), pick("justification"),
-         pick("rt")),
+        (pid, coder, model, digest, prompt, str(cb["version"]), stamped, temperature, effort,
+         pick("confidence"), pick("justification"), pick("rt")),
     )  # fmt: skip
 
 

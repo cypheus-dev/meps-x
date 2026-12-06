@@ -640,7 +640,11 @@ def test_owner_sheet_and_wide_export(tmp_path):
     con.close()
     with pytest.raises(ValueError, match="maximum is 3"):
         bad = tmp_path / "four.csv"
-        bad.write_text("post_id,blame\n555,bruksela;niemcy;tusk_ko;pis\n", encoding="utf-8")
+        bad.write_text(
+            "post_id,stance,target,frames,kierunek,polexit_fn,blame,sent_ue,sent_rosja\n"
+            "555,neutralny,brak,brak,nie_dotyczy,,bruksela;niemcy;tusk_ko;pis,neutralny,\n",
+            encoding="utf-8",
+        )
         export_owner_db(bad, tmp_path / "other.db", "model_v1_1", cb)
 
 
@@ -651,12 +655,15 @@ def _write_csv(path: Path, header: list[str], rows: list[list]) -> None:
         writer.writerows(rows)
 
 
-def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
-    """An empty cell must not leave the previous run's label under the new model."""
-    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
-    con = connect(tmp_path / "t.db")
-    dims = list(cb["dimensions"])
-    filled = {
+_RUN_COLUMNS = [
+    "model", "codebook_sha256", "prompt_version", "reasoning_effort", "temperature", "coded_at",
+]
+_RUN_A = ["grok-old", "aaa", "2", "high", "0", "2026-12-01T00:00:00"]
+_RUN_B = ["grok-new", "bbb", "2", "high", "0", "2026-12-02T00:00:00"]
+
+
+def _v11_filled():
+    return {
         "stance": "euroentuzjazm",
         "target": "brak",
         "frames": "ekonomia;bezpieczenstwo",
@@ -666,9 +673,17 @@ def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
         "sent_ue": "pozytywny",
         "sent_rosja": "negatywny",
     }
-    header = ["post_id", "model", "codebook_sha256", *dims]
+
+
+def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
+    """An empty cell must not leave the previous run's label under the new model."""
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    con = connect(tmp_path / "t.db")
+    dims = list(cb["dimensions"])
+    filled = _v11_filled()
+    header = ["post_id", *_RUN_COLUMNS, *dims]
     first = tmp_path / "first.csv"
-    _write_csv(first, header, [["p", "grok-old", "aaa", *[filled[name] for name in dims]]])
+    _write_csv(first, header, [["p", *_RUN_A, *[filled[name] for name in dims]]])
     assert coding.import_codings(con, first, "xai", cb) == 1
     stored = coding.read_codings(con, "xai", cb)["p"]
     assert stored["sent_rosja"] == "negatywny"
@@ -676,10 +691,16 @@ def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
     assert stored["blame"] == ["bruksela", "niemcy"]
     for name in dims:
         assert name in stored
-    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-old"
+    meta = coding.read_meta(con, "xai")["p"]
+    assert meta["model"] == "grok-old"
+    assert meta["codebook_sha256"] == "aaa"
+    assert meta["prompt_version"] == "2"
+    assert meta["reasoning_effort"] == "high"
+    assert meta["temperature"] == 0
+    assert meta["coded_at"] == "2026-12-01T00:00:00"
 
     # Every present column is restated. Empty single- and multi-value cells are deleted.
-    # blame is replaced, not appended. The new model describes only what this file states.
+    # blame is replaced, not appended. The new run's provenance is written as one set.
     cleared = dict(filled)
     cleared["frames"] = ""
     cleared["polexit_fn"] = ""
@@ -688,7 +709,7 @@ def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
     cleared["blame"] = "bruksela"
     cleared["stance"] = "neutralny"
     second = tmp_path / "second.csv"
-    _write_csv(second, header, [["p", "grok-new", "bbb", *[cleared[name] for name in dims]]])
+    _write_csv(second, header, [["p", *_RUN_B, *[cleared[name] for name in dims]]])
     assert coding.import_codings(con, second, "xai", cb) == 1
     after = coding.read_codings(con, "xai", cb)["p"]
     assert after["stance"] == "neutralny"
@@ -700,27 +721,246 @@ def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
     meta = coding.read_meta(con, "xai")["p"]
     assert meta["model"] == "grok-new"
     assert meta["codebook_sha256"] == "bbb"
+    assert meta["prompt_version"] == "2"
+    assert meta["reasoning_effort"] == "high"
+    assert meta["temperature"] == 0
+    assert meta["coded_at"] == "2026-12-02T00:00:00"
 
-    # A column absent from the file leaves the label, including a multi-value one, when the
-    # model id does not change. A different coder does not inherit the label.
-    kept_header = ["post_id", "model", "blame"]
+    # A column absent from the file leaves the label when the restated provenance matches.
+    # A different coder does not inherit the label.
+    kept_header = ["post_id", *_RUN_COLUMNS, "blame"]
     third = tmp_path / "third.csv"
-    _write_csv(third, kept_header, [["p", "grok-new", ""]])
+    _write_csv(third, kept_header, [["p", *_RUN_B, ""]])
     assert coding.import_codings(con, third, "xai", cb) == 1
     kept = coding.read_codings(con, "xai", cb)["p"]
     assert kept["stance"] == "neutralny"
     assert kept["kierunek"] == "poglebianie"
     assert "blame" not in kept
     assert coding.read_meta(con, "xai")["p"]["model"] == "grok-new"
+    assert coding.read_meta(con, "xai")["p"]["codebook_sha256"] == "bbb"
     assert coding.import_codings(con, third, "other", cb) == 1
     assert "p" not in coding.read_codings(con, "other", cb)
     assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "neutralny"
 
     # Changing the model while a filled column is absent would attribute the old label to the new model.
     clash = tmp_path / "clash.csv"
-    _write_csv(clash, ["post_id", "model", "sent_rosja"], [["p", "grok-other", "neutralny"]])
+    clash_run = ["grok-other", "ccc", "2", "high", "0", "2026-12-03T00:00:00"]
+    _write_csv(clash, ["post_id", *_RUN_COLUMNS, "sent_rosja"], [["p", *clash_run, "neutralny"]])
     with pytest.raises(ValueError, match="stance"):
         coding.import_codings(con, clash, "xai", cb)
     assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "neutralny"
     assert "sent_rosja" not in coding.read_codings(con, "xai", cb)["p"]
     assert coding.read_meta(con, "xai")["p"]["model"] == "grok-new"
+    assert coding.read_meta(con, "xai")["p"]["coded_at"] == "2026-12-02T00:00:00"
+
+
+def test_short_csv_rows_do_not_clear_labels(tmp_path):
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    con = connect(tmp_path / "t.db")
+    dims = list(cb["dimensions"])
+    filled = _v11_filled()
+    header = ["post_id", *_RUN_COLUMNS, *dims]
+    first = tmp_path / "first.csv"
+    _write_csv(first, header, [["p", *_RUN_A, *[filled[name] for name in dims]]])
+    assert coding.import_codings(con, first, "xai", cb) == 1
+
+    short = tmp_path / "short.csv"
+    short.write_text("post_id,stance,frames,sent_rosja\np,neutralny\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="row 2 has 2"):
+        coding.import_codings(con, short, "xai", cb)
+    stored = coding.read_codings(con, "xai", cb)["p"]
+    assert stored["stance"] == "euroentuzjazm"
+    assert stored["frames"] == ["ekonomia", "bezpieczenstwo"]
+    assert stored["sent_rosja"] == "negatywny"
+    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-old"
+
+    extra = tmp_path / "extra.csv"
+    extra.write_text("post_id,stance\np,neutralny,leftover\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="row 2 has 3"):
+        coding.import_codings(con, extra, "xai", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "euroentuzjazm"
+
+    # A real empty string still clears. A later short row rejects the whole file, including an earlier valid row.
+    mixed = tmp_path / "mixed.csv"
+    mixed.write_text(
+        "post_id,stance,frames,sent_rosja\n"
+        "p,neutralny,,\n"
+        "q,neutralny\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="row 3 has 2"):
+        coding.import_codings(con, mixed, "xai", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["sent_rosja"] == "negatywny"
+    assert coding.read_codings(con, "xai", cb)["p"]["frames"] == ["ekonomia", "bezpieczenstwo"]
+
+    cleared = tmp_path / "cleared.csv"
+    cleared.write_text("post_id,stance,frames,sent_rosja\np,neutralny,,\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="model"):
+        coding.import_codings(con, cleared, "xai", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["sent_rosja"] == "negatywny"
+
+
+def test_model_provenance_is_replaced_as_one_set(tmp_path):
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    con = connect(tmp_path / "t.db")
+    dims = list(cb["dimensions"])
+    filled = _v11_filled()
+    header = ["post_id", *_RUN_COLUMNS, *dims]
+    first = tmp_path / "first.csv"
+    _write_csv(first, header, [
+        ["p", *_RUN_A, *[filled[name] for name in dims]],
+        ["q", *_RUN_A, *[filled[name] for name in dims]],
+    ])
+    assert coding.import_codings(con, first, "xai", cb) == 2
+
+    partial = tmp_path / "partial.csv"
+    _write_csv(partial, ["post_id", "model", "stance"], [["p", "grok-b", "neutralny"]])
+    with pytest.raises(ValueError, match="codebook_sha256"):
+        coding.import_codings(con, partial, "xai", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "euroentuzjazm"
+    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-old"
+    assert coding.read_meta(con, "xai")["p"]["codebook_sha256"] == "aaa"
+    assert coding.read_meta(con, "xai")["p"]["prompt_version"] == "2"
+    assert coding.read_meta(con, "xai")["p"]["reasoning_effort"] == "high"
+    assert coding.read_meta(con, "xai")["p"]["coded_at"] == "2026-12-01T00:00:00"
+
+    bare = tmp_path / "bare.csv"
+    _write_csv(bare, ["post_id", "stance"], [["p", "neutralny"], ["q", "neutralny"]])
+    with pytest.raises(ValueError, match="mix two runs"):
+        coding.import_codings(con, bare, "xai", cb)
+    assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "euroentuzjazm"
+    assert coding.read_codings(con, "xai", cb)["q"]["stance"] == "euroentuzjazm"
+    assert coding.read_meta(con, "xai")["q"]["model"] == "grok-old"
+
+    same = tmp_path / "same.csv"
+    _write_csv(same, ["post_id", "stance"], [["p", "euroentuzjazm"]])
+    assert coding.import_codings(con, same, "xai", cb) == 1
+    assert coding.read_meta(con, "xai")["p"]["model"] == "grok-old"
+    assert coding.read_meta(con, "xai")["p"]["codebook_sha256"] == "aaa"
+
+    human = tmp_path / "human.csv"
+    _write_csv(human, ["post_id", "stance"], [["h", "neutralny"]])
+    assert coding.import_codings(con, human, "human", cb) == 1
+    again = tmp_path / "human2.csv"
+    _write_csv(again, ["post_id", "stance"], [["h", "eurosceptycyzm_twardy"]])
+    assert coding.import_codings(con, again, "human", cb) == 1
+    assert coding.read_codings(con, "human", cb)["h"]["stance"] == "eurosceptycyzm_twardy"
+    assert "h" not in coding.read_meta(con, "human")
+
+
+def test_export_owner_does_not_replace_rows_until_the_file_is_valid(tmp_path):
+    from mepsx.owner_sheet import export_owner_db
+
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    wide = (
+        "post_id,stance,target,frames,kierunek,polexit_fn,blame,sent_ue,sent_rosja\n"
+        "555,eurosceptycyzm_twardy,zasada,suwerennosc,oslabianie,postulat,bruksela,negatywny,\n"
+    )
+    src = tmp_path / "ok.csv"
+    src.write_text(wide, encoding="utf-8")
+    dest = tmp_path / "owner.db"
+    assert export_owner_db(src, dest, "model_v1_1", cb) == 1
+    con = sqlite3.connect(dest)
+    con.execute(
+        "INSERT INTO codings(post_id, coder, stance) VALUES ('999', 'other', 'neutralny')"
+    )
+    con.commit()
+    con.close()
+
+    wrong = tmp_path / "wrong.csv"
+    wrong.write_text("not_a_column\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="post_id column"):
+        export_owner_db(wrong, dest, "model_v1_1", cb)
+    empty = tmp_path / "empty.csv"
+    empty.write_text(
+        "post_id,stance,target,frames,kierunek,polexit_fn,blame,sent_ue,sent_rosja\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="no data rows"):
+        export_owner_db(empty, dest, "model_v1_1", cb)
+    con = sqlite3.connect(dest)
+    row = con.execute("SELECT post_id, stance FROM codings WHERE coder='model_v1_1'").fetchone()
+    other = con.execute("SELECT stance FROM codings WHERE coder='other'").fetchone()
+    con.close()
+    assert row[0] == "555" and row[1] == "eurosceptycyzm_twardy"
+    assert other[0] == "neutralny"
+
+
+def test_owner_sheet_rejects_a_mistyped_header_and_reads_hyperlinks(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    from mepsx.owner_sheet import read_owner_sheet
+
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    headers = [
+        "Nr", "Europoseł", "Tekst (kodujesz to)", "Link", "Stosunek do UE", "Cel krytyki",
+        "Kierunek integracji", "Rama 1", "Rama 2", "Funkcja w dyskursie polexitu",
+        "Wina 1", "Wina 2", "Wina 3", "Sentyment wobec UE", "Sentyment wobec Rosji", "Pewność",
+    ]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Kodowanie"
+    ws.append(headers)
+    ws.append([
+        1, "Ada Test", "Czas na Polexit.", "https://x.com/i/status/555",
+        "eurosceptycyzm twardy", "zasada", "osłabianie (renacjonalizacja kompetencji)",
+        "suwerenność i demokracja", None, "postulat wyjścia",
+        "Bruksela-instytucje UE", None, None, "negatywny", "brak celu", "2",
+    ])
+    path = tmp_path / "hand.xlsx"
+    wb.save(path)
+    typo = tmp_path / "ramy.xlsx"
+    broken = openpyxl.load_workbook(path)
+    broken["Kodowanie"].cell(1, headers.index("Rama 1") + 1, "Ramy 1")
+    broken.save(typo)
+    with pytest.raises(ValueError, match="Rama 1") as exc:
+        read_owner_sheet(typo, cb)
+    assert "Ramy 1" in str(exc.value)
+
+    linked = openpyxl.load_workbook(path)
+    sheet = linked["Kodowanie"]
+    cell = sheet.cell(2, headers.index("Link") + 1, "Otwórz")
+    cell.hyperlink = "https://x.com/i/status/777"
+    linked.save(tmp_path / "link.xlsx")
+    human = read_owner_sheet(tmp_path / "link.xlsx", cb)
+    assert set(human) == {"777"}
+    assert human["777"]["frames"] == ["suwerennosc"]
+
+
+def test_cache_key_includes_the_requested_batch(tmp_path):
+    cb, yaml_path, text_path = _cb(tmp_path, TINY)
+    together = [PostToCode("A", "text-a"), PostToCode("B", "text-b")]
+    _run(
+        tmp_path, cb, yaml_path, text_path, together,
+        [_completion([_filled(cb, "1"), _filled(cb, "2")])], batch_size=2,
+    )
+    other = [PostToCode("A", "text-a"), PostToCode("C", "text-c")]
+    records, _est, session = _run(
+        tmp_path, cb, yaml_path, text_path, other,
+        [_completion([_filled(cb, "1", mood="eta"), _filled(cb, "2")])], batch_size=2,
+    )
+    assert len(session.calls) == 1
+    body = session.calls[0]["json"]["messages"][1]["content"]
+    assert "text-a" in body and "text-c" in body and "text-b" not in body
+    assert records[0].cached is False and records[0].labels["mood"] == "eta"
+    assert records[1].post_id == "C"
+    again, _est, cached = _run(tmp_path, cb, yaml_path, text_path, together, [], batch_size=2)
+    assert cached.calls == []
+    assert all(rec.cached for rec in again)
+    assert again[0].labels["mood"] == "zeta"
+
+
+def test_cli_warns_when_batch_size_exceeds_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in ("XAI_API_KEY", "XAI_MODEL", "XAI_API_BASE", "MEPSX_DB", "MEPSX_DATA_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    base = [
+        "code", "--coder", "xai", "--input", str(EXAMPLES / "posts_to_code.example.csv"),
+        "--codebook", str(EXAMPLES / "codebook_v1.1.yaml"), "--out", str(tmp_path / "codings.csv"),
+        "--cache", str(tmp_path / "cache"), "--dry-run",
+    ]
+    assert cli.main(base) == 0
+    _out, err = capsys.readouterr()
+    assert "batch-size" not in err
+    assert cli.main([*base, "--batch-size", "2"]) == 0
+    _out, err = capsys.readouterr()
+    assert "--batch-size 2" in err and "--batch-size 1" in err

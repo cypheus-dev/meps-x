@@ -227,6 +227,12 @@ def _code_xai(args) -> None:
     if args.limit:
         posts = posts[: args.limit]
     model = resolve_model(args.model)
+    if args.batch_size > 1:
+        print(
+            f"warning: --batch-size {args.batch_size} sends several posts in one request, so each coding "
+            "depends on the others in that batch. Use --batch-size 1 for a coding you will compare with humans.",
+            file=sys.stderr,
+        )
     base = resolve_base_url(None)
     digest = digest_codebook(yaml_path, text_path)
     prose = text_path.read_text(encoding="utf-8-sig")
