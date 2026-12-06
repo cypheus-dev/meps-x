@@ -424,8 +424,10 @@ def import_codings(con: sqlite3.Connection, csv_path: str | Path, coder: str, cb
     must include all of those plus ``coded_at``. The six fields replace the stored set together.
     If the row changes any label and the stored coding already has model provenance, but the CSV
     has none of those columns, the import is rejected. Human codings that never stored model
-    provenance can still change labels without it. Confidence, justification and ``rt`` still
-    merge on their own.
+    provenance can still change labels without it. Confidence, justification and ``rt`` are kept
+    when their columns are absent and the run is the same one already stored. A different run
+    clears an annotation whose column is absent, so the new labels are not shown with the
+    previous model's justification or confidence.
     """
     _header, rows = coding_csv_rows(csv_path)
     for lineno, row in rows:
@@ -518,6 +520,17 @@ def _meta_from_row(row: dict, column: str, pid: str):
 _ABSENT = object()
 
 
+def _run_replaces_stored(stored, run: dict | None) -> bool:
+    """True when this row is a different model run from the one already stored.
+
+    Annotations omitted from the CSV belong to the previous run and must not be copied onto the new one.
+    The same six provenance fields, or a row that is not a model coding, leave omitted annotations in place.
+    """
+    if run is None or stored is None:
+        return False
+    return any(run[column] != _stored_provenance(stored, column) for column in _RUN_COLUMNS)
+
+
 def _import_meta(con: sqlite3.Connection, row: dict, coder: str, cb: dict, coded_at: str,
                  run: dict | None) -> None:  # fmt: skip
     pid = row["post_id"].strip()
@@ -525,11 +538,12 @@ def _import_meta(con: sqlite3.Connection, row: dict, coder: str, cb: dict, coded
     if run is None and all(value is _ABSENT for value in incoming.values()):
         return
     stored = con.execute("SELECT * FROM coding_meta WHERE post_id=? AND coder=?", (pid, coder)).fetchone()
+    replace = _run_replaces_stored(stored, run)
 
     def pick(column: str):
         value = incoming[column]
         if value is _ABSENT:
-            if stored is None:
+            if stored is None or replace:
                 return None
             return stored[column]
         return value

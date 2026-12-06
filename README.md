@@ -134,7 +134,10 @@ and coder. A column left out of the file leaves the stored label unchanged. Ever
 one field per header column: a short row is rejected, and nothing is written. A model row must carry
 model, codebook hash, prompt version, reasoning effort, temperature and `coded_at` together. If a later
 file changes a label and omits that set, the import is rejected, so a previous run's model is not left
-on the new labels. Human codings that never stored model provenance can still change labels without it.
+on the new labels. Confidence, justification and `rt` are kept when those columns are absent and the
+run is unchanged. A different run clears an omitted annotation, so the new labels are not reported
+with the previous model's justification or confidence. Human codings that never stored model
+provenance can still change labels without it.
 `coding agree` then reports Cohen's kappa, Krippendorff's alpha, per-class F1 and writes
 `agreement_report_disagreements.csv`.
 

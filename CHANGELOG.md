@@ -27,7 +27,9 @@ First release of meps-x, a research toolkit for studying Members of the European
   dimension including multi-value frames and blame. A short row or a row with extra fields is rejected
   before any write. A model import that changes a label must restate model, codebook hash, prompt version,
   reasoning effort, temperature and timestamp together; a partial set, or a label change with no model
-  columns on a coding that already has them, is rejected.
+  columns on a coding that already has them, is rejected. Confidence, justification and `rt` stay when
+  their columns are absent and that same run is imported again. A different run clears an omitted
+  annotation instead of keeping the previous model's sentence or confidence.
 * The Polish sheet adapter requires the pilot headers and reads an Excel hyperlink when the cell text
   is not a status URL. `coding export-owner` checks the header, requires a data row, and only then
   replaces that coder's rows in one transaction.

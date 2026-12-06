@@ -754,6 +754,77 @@ def test_reimport_clears_empty_cells_and_keeps_missing_columns(tmp_path):
     assert coding.read_meta(con, "xai")["p"]["coded_at"] == "2026-12-02T00:00:00"
 
 
+def test_new_run_clears_annotations_the_csv_does_not_mention(tmp_path):
+    """A new model must not be reported with the previous model's justification or confidence."""
+    cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
+    con = connect(tmp_path / "t.db")
+    dims = list(cb["dimensions"])
+    filled = _v11_filled()
+    full = ["post_id", *_RUN_COLUMNS, *dims, "confidence", "justification", "rt"]
+    first = tmp_path / "first.csv"
+    _write_csv(first, full, [[
+        "p", *_RUN_A, *[filled[name] for name in dims], "3", "Uzasadnienie modelu A.", "1",
+    ]])
+    assert coding.import_codings(con, first, "xai", cb) == 1
+    meta = coding.read_meta(con, "xai")["p"]
+    assert meta["confidence"] == 3
+    assert meta["justification"] == "Uzasadnienie modelu A."
+    assert meta["rt"] == 1
+
+    # The same six provenance fields, with the annotation columns left out, keep those annotations.
+    restated = tmp_path / "same-run.csv"
+    _write_csv(restated, ["post_id", *_RUN_COLUMNS, *dims], [["p", *_RUN_A, *[filled[name] for name in dims]]])
+    assert coding.import_codings(con, restated, "xai", cb) == 1
+    meta = coding.read_meta(con, "xai")["p"]
+    assert meta["model"] == "grok-old"
+    assert meta["confidence"] == 3
+    assert meta["justification"] == "Uzasadnienie modelu A."
+    assert meta["rt"] == 1
+
+    # Model B restates every label and the six run fields, and omits confidence, justification and rt.
+    revised = dict(filled)
+    revised["stance"] = "neutralny"
+    second = tmp_path / "second.csv"
+    _write_csv(second, ["post_id", *_RUN_COLUMNS, *dims], [["p", *_RUN_B, *[revised[name] for name in dims]]])
+    assert coding.import_codings(con, second, "xai", cb) == 1
+    assert coding.read_codings(con, "xai", cb)["p"]["stance"] == "neutralny"
+    meta = coding.read_meta(con, "xai")["p"]
+    assert meta["model"] == "grok-new"
+    assert meta["codebook_sha256"] == "bbb"
+    assert meta["coded_at"] == "2026-12-02T00:00:00"
+    assert meta["confidence"] is None
+    assert meta["justification"] is None
+    assert meta["rt"] is None
+
+    # A supplied annotation is stored. An omitted one is still cleared rather than copied from model A.
+    run_c = ["grok-c", "ccc", "2", "high", "0", "2026-12-03T00:00:00"]
+    third = tmp_path / "third.csv"
+    _write_csv(
+        third,
+        ["post_id", *_RUN_COLUMNS, *dims, "justification", "confidence"],
+        [["p", *run_c, *[filled[name] for name in dims], "Uzasadnienie modelu C.", "2"]],
+    )
+    assert coding.import_codings(con, third, "xai", cb) == 1
+    meta = coding.read_meta(con, "xai")["p"]
+    assert meta["model"] == "grok-c"
+    assert meta["justification"] == "Uzasadnienie modelu C."
+    assert meta["confidence"] == 2
+    assert meta["rt"] is None
+
+    # A human coding has no model run, so an omitted annotation stays when the label changes.
+    human = tmp_path / "human.csv"
+    _write_csv(human, ["post_id", "stance", "confidence", "justification"], [["h", "neutralny", "2", "Reczne."]])
+    assert coding.import_codings(con, human, "human", cb) == 1
+    later = tmp_path / "human-later.csv"
+    _write_csv(later, ["post_id", "stance"], [["h", "eurosceptycyzm_twardy"]])
+    assert coding.import_codings(con, later, "human", cb) == 1
+    assert coding.read_codings(con, "human", cb)["h"]["stance"] == "eurosceptycyzm_twardy"
+    human_meta = coding.read_meta(con, "human")["h"]
+    assert human_meta["confidence"] == 2
+    assert human_meta["justification"] == "Reczne."
+    assert human_meta["model"] is None
+
+
 def test_short_csv_rows_do_not_clear_labels(tmp_path):
     cb = coding.load_codebook(EXAMPLES / "codebook_v1.1.yaml")
     con = connect(tmp_path / "t.db")
