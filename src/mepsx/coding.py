@@ -27,12 +27,34 @@ SEP = " | "
 # --------------------------------------------------------------------------- codebook
 def load_codebook(path: str | Path) -> dict:
     cb = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(cb, dict) or not cb.get("dimensions"):
+        raise ValueError(f"codebook {path} has no dimensions")
     for name, d in cb["dimensions"].items():
-        if not d.get("values"):
+        if not isinstance(d, dict) or not d.get("values"):
             raise ValueError(f"dimension {name!r} has no values")
         d.setdefault("title", name)
+        d["values"] = [str(v) for v in d["values"]]
         d["max_labels"] = int(d.get("max_labels", 1))
+        if d["max_labels"] < 1:
+            raise ValueError(f"dimension {name!r} max_labels must be >= 1")
+        d["allow_empty"] = bool(d.get("allow_empty", False))
+        d["exclusive"] = [str(v) for v in (d.get("exclusive") or [])]
+        unknown = [v for v in d["exclusive"] if v not in d["values"]]
+        if unknown:
+            raise ValueError(f"dimension {name!r} exclusive labels not in values: {unknown}")
+    overlap = set(cb["dimensions"]) & set(cb.get("annotations") or {})
+    if overlap:
+        raise ValueError(f"annotations collide with dimensions: {sorted(overlap)}")
+    for name, d in (cb.get("annotations") or {}).items():
+        if not isinstance(d, dict):
+            raise ValueError(f"annotation {name!r} must be a mapping")
+        d.setdefault("title", name)
+        if d.get("values"):
+            d["values"] = [str(v) for v in d["values"]]
+        elif not d.get("free_text"):
+            raise ValueError(f"annotation {name!r} needs values or free_text: true")
     cb.setdefault("version", "v1")
+    cb["version"] = str(cb["version"])
     return cb
 
 
@@ -89,6 +111,14 @@ def _columns(cb: dict) -> list[tuple[str, str, int]]:
     return cols
 
 
+def _annotation_columns(cb: dict) -> list[tuple[str, str]]:
+    """[(header, annotation name)]. Not nominal agreement variables."""
+    return [
+        (f"{name}{SEP}{d.get('title', name)}", name)
+        for name, d in (cb.get("annotations") or {}).items()
+    ]
+
+
 def build_sheet(rows: list[dict], cb: dict, xlsx_path: str | Path, key_csv: str | Path) -> None:
     """Write a blind coding sheet (no model labels, dropdowns from the codebook) and a key CSV."""
     from openpyxl import Workbook
@@ -99,7 +129,8 @@ def build_sheet(rows: list[dict], cb: dict, xlsx_path: str | Path, key_csv: str 
     ws = wb.active
     ws.title = "Coding"
     cols = _columns(cb)
-    headers = BASE_HEADERS + [c[0] for c in cols] + ["Notes"]
+    ann_cols = _annotation_columns(cb)
+    headers = BASE_HEADERS + [c[0] for c in cols] + [c[0] for c in ann_cols] + ["Notes"]
     ws.append(headers)
     for i in range(1, len(headers) + 1):
         c = ws.cell(1, i)
@@ -108,23 +139,36 @@ def build_sheet(rows: list[dict], cb: dict, xlsx_path: str | Path, key_csv: str 
         c.alignment = Alignment(wrap_text=True, vertical="center")
     for r in rows:
         ws.append([r["nr"], r["date"], r["mep"], r["party"], r["kind"], r["text"], r["context"], r["post_id"],
-                   f"https://x.com/i/status/{r['post_id']}"] + [None] * (len(cols) + 1))  # fmt: skip
+                   f"https://x.com/i/status/{r['post_id']}"] + [None] * (len(cols) + len(ann_cols) + 1))  # fmt: skip
     # dropdowns (Excel limits a list literal to 255 chars -> use a hidden 'lists' sheet)
     lists = wb.create_sheet("lists")
-    for j, d in enumerate(cb["dimensions"].values(), 1):
-        for i, v in enumerate(d["values"], 1):
+    list_values = [(name, d["values"]) for name, d in cb["dimensions"].items()]
+    list_values += [
+        (name, d["values"]) for name, d in (cb.get("annotations") or {}).items() if d.get("values")
+    ]
+    for j, (_name, values) in enumerate(list_values, 1):
+        for i, v in enumerate(values, 1):
             lists.cell(i, j, v)
     lists.sheet_state = "hidden"
-    dim_index = {name: j for j, name in enumerate(cb["dimensions"], 1)}
+    list_index = {name: j for j, (name, _values) in enumerate(list_values, 1)}
     from openpyxl.utils import get_column_letter
 
-    for idx, (_h, name, _k) in enumerate(cols, len(BASE_HEADERS) + 1):
-        j, n = dim_index[name], len(cb["dimensions"][name]["values"])
+    def _dropdown(idx: int, name: str, n_values: int) -> None:
+        j = list_index[name]
         col = get_column_letter(idx)
-        dv = DataValidation(type="list", formula1=f"=lists!${get_column_letter(j)}$1:${get_column_letter(j)}${n}",
-                            allow_blank=True)  # fmt: skip
+        letter = get_column_letter(j)
+        formula = f"=lists!${letter}$1:${letter}${n_values}"
+        dv = DataValidation(type="list", formula1=formula, allow_blank=True)
         ws.add_data_validation(dv)
         dv.add(f"{col}2:{col}{len(rows) + 1}")
+
+    for idx, (_h, name, _k) in enumerate(cols, len(BASE_HEADERS) + 1):
+        _dropdown(idx, name, len(cb["dimensions"][name]["values"]))
+    ann_start = len(BASE_HEADERS) + len(cols) + 1
+    for offset, (_h, name) in enumerate(ann_cols):
+        spec = cb["annotations"][name]
+        if spec.get("values"):
+            _dropdown(ann_start + offset, name, len(spec["values"]))
     ws.freeze_panes = "A2"
     for letter, w in zip("ABCDEFGHI", (6, 11, 22, 10, 10, 70, 50, 20, 28)):
         ws.column_dimensions[letter].width = w
@@ -146,36 +190,67 @@ def read_sheet(xlsx_path: str | Path, cb: dict) -> dict[str, dict]:
     ws = load_workbook(xlsx_path, data_only=True)["Coding"]
     hdr = [str(c.value or "") for c in ws[1]]
     pid_col = hdr.index("Post ID")
+    text_col = hdr.index("Text (code THIS)") if "Text (code THIS)" in hdr else None
     cols = {h: (name, k) for h, name, k in _columns(cb)}
+    ann = {h: name for h, name in _annotation_columns(cb)}
     out: dict[str, dict] = {}
     for row in ws.iter_rows(min_row=2, values_only=True):
         pid = str(row[pid_col] or "").strip()
         if not pid:
             continue
         rec: dict = {}
+        extra: dict = {}
         for i, h in enumerate(hdr):
-            if h not in cols or row[i] in (None, ""):
+            if row[i] in (None, ""):
                 continue
-            name, _k = cols[h]
-            v = str(row[i]).strip()
-            if v not in cb["dimensions"][name]["values"]:
-                raise ValueError(f"unknown label {v!r} for {name!r} (post {pid})")
-            if cb["dimensions"][name]["max_labels"] > 1:
-                rec.setdefault(name, []).append(v)
-            else:
-                rec[name] = v
+            if h in cols:
+                name, _k = cols[h]
+                v = str(row[i]).strip()
+                if v not in cb["dimensions"][name]["values"]:
+                    raise ValueError(f"unknown label {v!r} for {name!r} (post {pid})")
+                if cb["dimensions"][name]["max_labels"] > 1:
+                    rec.setdefault(name, []).append(v)
+                else:
+                    rec[name] = v
+            elif h in ann:
+                name = ann[h]
+                v = str(row[i]).strip()
+                spec = cb["annotations"][name]
+                if spec.get("values") and v not in spec["values"]:
+                    raise ValueError(f"unknown label {v!r} for {name!r} (post {pid})")
+                extra[name] = v
         if rec:
+            if text_col is not None:
+                rec["text"] = str(row[text_col] or "")
+            rec.update(extra)
             out[pid] = rec
     return out
 
 
 # --------------------------------------------------------------------------- codings table
 def import_codings(con: sqlite3.Connection, csv_path: str | Path, coder: str, cb: dict) -> int:
-    """CSV: post_id + one column per dimension (multi-label values joined with ';')."""
+    """CSV: post_id + one column per dimension (multi-label values joined with ';').
+
+    Optional columns written by the xAI coder (model, codebook_sha256, prompt_version, temperature,
+    confidence, justification / uzasadnienie, rt, coded_at, coder) are stored in ``coding_meta``.
+    ``coded_at`` is kept when the CSV has it, so a re-import does not rewrite the coding timestamp.
+    """
     now = dt.datetime.now().isoformat(timespec="seconds")
     n = 0
     with open(csv_path, newline="", encoding="utf-8-sig") as f, con:
         for row in csv.DictReader(f):
+            got_coder = (row.get("coder") or "").strip()
+            if got_coder and got_coder != coder:
+                raise ValueError(
+                    f"CSV coder {got_coder!r} does not match --coder {coder!r} (post {row.get('post_id')})"
+                )
+            got_version = (row.get("codebook_version") or "").strip()
+            if got_version and got_version != str(cb["version"]):
+                raise ValueError(
+                    f"codebook_version {got_version!r} does not match codebook {cb['version']} "
+                    f"(post {row.get('post_id')})"
+                )
+            coded_at = (row.get("coded_at") or "").strip() or now
             for name, d in cb["dimensions"].items():
                 v = (row.get(name) or "").strip()
                 if not v:
@@ -185,9 +260,44 @@ def import_codings(con: sqlite3.Connection, csv_path: str | Path, coder: str, cb
                     raise ValueError(f"unknown label(s) {bad} for {name!r} (post {row['post_id']})")
                 con.execute(
                     "INSERT OR REPLACE INTO codings(post_id, coder, dimension, value, codebook_version, coded_at) "
-                    "VALUES(?,?,?,?,?,?)", (row["post_id"], coder, name, v, cb["version"], now))  # fmt: skip
+                    "VALUES(?,?,?,?,?,?)", (row["post_id"], coder, name, v, cb["version"], coded_at))  # fmt: skip
+            _import_meta(con, row, coder, cb, coded_at)
             n += 1
     return n
+
+
+def _import_meta(con: sqlite3.Connection, row: dict, coder: str, cb: dict, coded_at: str) -> None:
+    justification = (row.get("justification") or row.get("uzasadnienie") or "").strip()
+    model = (row.get("model") or "").strip()
+    digest = (row.get("codebook_sha256") or "").strip()
+    prompt = (row.get("prompt_version") or "").strip()
+    temperature = (row.get("temperature") or "").strip()
+    confidence = (row.get("confidence") or "").strip()
+    rt = (row.get("rt") or "").strip()
+    if not any((justification, model, digest, prompt, temperature, confidence, rt)):
+        return
+    pid = row.get("post_id")
+    if confidence and confidence not in {"1", "2", "3"}:
+        raise ValueError(f"confidence {confidence!r} is not 1, 2 or 3 (post {pid})")
+    if rt and rt not in {"0", "1"}:
+        raise ValueError(f"rt {rt!r} is not 0 or 1 (post {pid})")
+    con.execute(
+        "INSERT OR REPLACE INTO coding_meta(post_id, coder, model, codebook_sha256, prompt_version, "
+        "codebook_version, coded_at, temperature, confidence, justification, rt) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, coder, model or None, digest or None, prompt or None, str(cb["version"]), coded_at,
+         float(temperature) if temperature else None, int(confidence) if confidence else None,
+         justification or None, int(rt) if rt else None),
+    )  # fmt: skip
+
+
+def read_meta(con: sqlite3.Connection, coder: str) -> dict[str, dict]:
+    """Per-post reproducibility fields for ``coder`` (empty if the table has no rows)."""
+    try:
+        rows = con.execute("SELECT * FROM coding_meta WHERE coder=?", (coder,))
+    except sqlite3.OperationalError:
+        return {}
+    return {r["post_id"]: dict(r) for r in rows}
 
 
 def read_codings(con: sqlite3.Connection, coder: str, cb: dict, ids: set[str] | None = None) -> dict[str, dict]:
@@ -341,3 +451,73 @@ def write_report(md: str, rows: list[list], out_prefix: str | Path) -> None:
     out.with_suffix(".md").write_text(md, encoding="utf-8")
     with open(out.with_suffix(".csv"), "w", newline="", encoding="utf-8-sig") as f:
         csv.writer(f).writerows(rows)
+
+
+def _cell(value) -> str:
+    if isinstance(value, list):
+        return ";".join(str(x) for x in value)
+    return "" if value is None else str(value)
+
+
+def write_disagreements(diffs: list[dict], path: str | Path, texts: dict | None = None,
+                        notes: dict | None = None) -> None:  # fmt: skip
+    """One row per (post, dimension) where two coders differ. ``notes`` is coding_meta by post_id."""
+    texts, notes = texts or {}, notes or {}
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with open(dest, "w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["post_id", "dimension", "A", "B", "justification_B", "text"])
+        for diff in diffs:
+            pid = diff["post_id"]
+            note = notes.get(pid) or {}
+            writer.writerow([
+                pid, diff["dimension"], _cell(diff["A"]), _cell(diff["B"]),
+                note.get("justification") or "", (texts.get(pid) or "")[:500],
+            ])
+
+
+def reproducibility_note(meta: dict[str, dict]) -> str:
+    """Markdown lines describing model id, prompt version and codebook hash, when meta exists."""
+    if not meta:
+        return ""
+
+    def uniq(key: str) -> str:
+        vals = sorted({str(row[key]) for row in meta.values() if row.get(key) not in (None, "")})
+        if not vals:
+            return "n/a"
+        if key == "coded_at" and len(vals) > 3:
+            return f"{len(vals)} timestamps ({vals[0]} … {vals[-1]})"
+        return ", ".join(vals)
+
+    return (
+        "\n## Coding metadata\n\n"
+        f"Model: {uniq('model')}. Prompt version: {uniq('prompt_version')}. "
+        f"Codebook sha256: {uniq('codebook_sha256')}. Temperature: {uniq('temperature')}. "
+        f"Coded at: {uniq('coded_at')}.\n"
+    )
+
+
+def confidence_note(human: dict[str, dict], meta: dict[str, dict], ids: list[str]) -> str:
+    """Mean confidence for the two coders. Confidence is not a nominal agreement variable."""
+
+    def nums(values) -> list[int]:
+        out = []
+        for raw in values:
+            if raw in (None, ""):
+                continue
+            out.append(int(raw))
+        return out
+
+    human_c = nums(human[i].get("confidence") for i in ids)
+    model_c = nums((meta.get(i) or {}).get("confidence") for i in ids)
+    if not human_c and not model_c:
+        return ""
+
+    def avg(xs: list[int]) -> str:
+        return f"{sum(xs) / len(xs):.2f}" if xs else "n/a"
+
+    return (
+        f"\n## Confidence\n\nmean (A) = {avg(human_c)}; mean (B) = {avg(model_c)} "
+        "(1-3; not an agreement statistic).\n"
+    )

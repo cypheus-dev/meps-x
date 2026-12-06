@@ -41,6 +41,8 @@ mepsx topics tag --dictionary examples/dictionaries/en_eu_topics.yaml
 mepsx topics summary --merge-party PO=KO            # shares per topic by party / group / month
 mepsx coding sheet --codebook examples/codebook.example.yaml
 mepsx export-ids                                    # shareable IDs-only export
+# optional second coder (needs XAI_API_KEY); --dry-run prints a cost estimate and makes no request:
+# meps-x code --coder xai --input posts.csv --codebook examples/codebook_v1.1.yaml --out codings.csv --dry-run
 ```
 
 ## Configuration
@@ -56,7 +58,10 @@ Environment variables / local `.env` (see [`.env.example`](.env.example)):
 | `MEPSX_DATA_DIR`, `MEPSX_DB` | `./data` | where the SQLite DB lives (git-ignored) |
 | `MEPSX_REQUEST_DELAY` | `1.2` | seconds between X API calls |
 | `MEPSX_TIMEOUT`, `MEPSX_MAX_RETRIES` | `60`, `5` | per-request timeout, bounded retries |
-| `MEPSX_USER_AGENT` | `meps-x/0.1 (academic research; contact: blazjus@gmail.com)` | Override if you prefer a different contact |
+| `MEPSX_USER_AGENT` | `meps-x/0.1.0 (academic research; contact: blazjus@gmail.com)` | Override if you prefer a different contact |
+| `XAI_API_KEY` | - | xAI API key for the Grok coder (never committed) |
+| `XAI_MODEL` | `grok-4.7` | model id sent to `https://api.x.ai/v1` |
+| `XAI_API_BASE` | `https://api.x.ai/v1` | OpenAI-compatible xAI API base (https only) |
 
 ### Plugging in another post source
 
@@ -83,6 +88,65 @@ records to that shape (`parse_api_page` converts a raw v2 response). Shipped sou
 * Codebooks are YAML ([`examples/codebook.example.yaml`](examples/codebook.example.yaml)): dimensions, allowed
   labels, optional `max_labels` for multi-label dimensions. The same codebook drives the sheet, the import of
   model/other-coder labels (`mepsx coding import`) and the agreement report (`mepsx coding agree`).
+* [`examples/codebook_v1.1.yaml`](examples/codebook_v1.1.yaml) is the label scheme for the Polish v1.1 pilot
+  codebook ([`examples/codebook_v1.1.md`](examples/codebook_v1.1.md)): stance toward the EU (Kopecký & Mudde /
+  Szczerbiak & Taggart), target of critique (Vasilopoulou), frame, direction of integration, Polexit discourse
+  function, blame, and target-dependent sentiment toward the EU and toward Russia. Chapter 10 of the prose
+  file is explicitly not in force.
+
+## LLM coder (xAI / Grok)
+
+`mepsx code` (also installed as `meps-x`) sends posts to Grok and writes a codings CSV in the same columns
+the agreement step already imports. The prose codebook and the YAML label set are both read from files;
+the label lists are not hard-coded. Temperature is fixed at 0. Each row stores the model id returned by
+the API, the codebook sha256, the prompt version and a UTC timestamp. Successful calls are cached under
+`data/xai_cache/` (git-ignored), so a re-run does not call the API again.
+
+```bash
+export XAI_API_KEY=...          # https://console.x.ai  — put it in .env, never commit it
+
+meps-x code --coder xai \
+  --input examples/posts_to_code.example.csv \
+  --codebook examples/codebook_v1.1.yaml \
+  --codebook-text examples/codebook_v1.1.md \
+  --out exports/codings_xai.csv \
+  --dry-run                         # token and USD estimate; no request
+
+meps-x code --coder xai \
+  --input examples/posts_to_code.example.csv \
+  --codebook examples/codebook_v1.1.yaml \
+  --out exports/codings_xai.csv \
+  --batch-size 1 --concurrency 2    # both configurable
+
+mepsx coding import exports/codings_xai.csv --coder xai --codebook examples/codebook_v1.1.yaml
+mepsx coding agree exports/coding/coding_sheet.xlsx --coder xai \
+  --codebook examples/codebook_v1.1.yaml --out exports/agreement_report
+```
+
+`--codebook-text` defaults to the YAML path with a `.md` suffix when that file exists. The CSV plugs into
+`coding import`: one column per dimension (multi-label values joined with `;`), plus `confidence`,
+`justification`, `rt` and the reproducibility fields. `coding agree` then reports Cohen's kappa,
+Krippendorff's alpha, per-class F1 and writes `agreement_report_disagreements.csv`.
+
+From the input file, only `post_id`, `text`, `referenced_text` and `referenced_type` are sent (plus the
+codebook itself, as the system message). A party or MEP name in the CSV is ignored, matching the codebook
+rule that party is for analysis, not for coding.
+
+**Cost.** The default model is `grok-4.7` on `https://api.x.ai/v1/chat/completions` (structured
+`json_schema` output). Short-context global list prices used by `--dry-run` are **$2.00 / 1M input tokens
+and $6.00 / 1M output tokens** (xAI pricing page, November 2026). The estimate counts about 4 characters
+per token and adds an output allowance (default 1000 tokens/post) because Grok 4.x bills reasoning tokens
+as output. It does not apply prompt-cache discounts, long-context rates (prompts at or above 200k tokens)
+or the US regional endpoint (`https://us.api.x.ai/v1`, about 1.1×). Cached posts are treated as $0.
+Override prices with `--input-usd-per-mtok` and `--output-usd-per-mtok`. This is a planning figure, not a
+quote; check current prices before a large run. Batching sends the codebook once per request, which lowers
+input cost and can hurt coding quality — the default batch size is 1.
+
+**Methodological caveat.** An LLM coder has to be validated against human coding before its labels are
+used as a measure. Run the agreement step (kappa, alpha, per-class F1, and the disagreement list) and
+adjudicate disagreements. Do not treat model output as ground truth. Temperature 0 and the cache make a
+re-run reproducible; they do not make the coder valid. Keep the human sheet blind (`coding sheet` never
+writes model labels into it). Report the model id, codebook hash and prompt version with any result.
 
 ## Architecture
 
@@ -94,8 +158,9 @@ src/mepsx/
   collect.py   handles, page ingestion (author check), backfill (until_id cursor), incremental, ID export
   topics.py    dictionary tagging;  summary.py  shares by party/group/month as of post date
   coding.py    codebook, stratified sampling, blind XLSX sheet, codings table, kappa/alpha/F1 report
-  schema.sql   meps, mep_ep_groups, posts, fetch_state/log, post_topics, codings
-  cli.py       `mepsx` entry point
+  coders/xai.py  Grok coder: codebook files, JSON schema, cache, retries, dry-run cost estimate
+  schema.sql   meps, mep_ep_groups, posts, fetch_state/log, post_topics, codings, coding_meta
+  cli.py       `mepsx` / `meps-x` entry point (`code`, `coding agree`, ...)
 tests/         offline tests on synthetic fixtures (fictional MEPs and posts)
 ```
 
@@ -118,8 +183,9 @@ refresh metrics).
   need). Do not use the toolkit to profile private individuals; replies/quotes can contain third-party content
   and handles - anonymise or aggregate before publishing.
 * **Handles.** You provide the MEP-to-handle mapping; verify it manually (parody and fan accounts exist).
-* **Models as coders.** If you use an LLM as a coder, treat it as one imperfect coder, report agreement with
-  humans and keep the human-coded sheet blind (`coding sheet` never writes model labels into it).
+* **Models as coders.** The xAI coder is one imperfect coder. Validate it against human coding and keep the
+  human-coded sheet blind (`coding sheet` never writes model labels into it). See the caveat in
+  [LLM coder](#llm-coder-xai--grok).
 
 ## Development
 

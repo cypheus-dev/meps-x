@@ -6,8 +6,9 @@
 *.pem
 secrets/
 .secrets/
-# data: never commit posts, X user data, API responses, coding sheets
+# data: never commit posts, X user data, API responses, coding sheets, coder cache
 data/
+xai_cache/
 raw/
 ep_raw/
 exports/

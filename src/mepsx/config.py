@@ -1,6 +1,6 @@
 """Configuration from environment variables (optionally a local ``.env`` file).
 
-Secrets (the X bearer token) live only in the environment, never in code, logs or the database.
+Secrets (the X bearer token, the xAI API key) live only in the environment, never in code, logs or the database.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class Settings:
     delay: float = 1.2
     timeout: float = 60.0
     max_retries: int = 5
-    user_agent: str = "meps-x/0.1 (academic research; contact: blazjus@gmail.com)"
+    user_agent: str = "meps-x/0.1.0 (academic research; contact: blazjus@gmail.com)"
 
     def require_token(self) -> str:
         if not self.bearer_token:

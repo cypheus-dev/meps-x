@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "meps-x"
 version = "0.1.0"
-description = "Research toolkit for Members of the European Parliament on X: EP Open Data roster and group history, pluggable post ingestion, topic tagging, hand-coding sheets and inter-coder agreement."
+description = "Research toolkit for Members of the European Parliament on X: EP Open Data roster and group history, pluggable post ingestion, topic tagging, hand-coding sheets, inter-coder agreement, and an optional xAI (Grok) coder."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -25,6 +25,7 @@ dev = ["pytest==9.2.0", "ruff==0.17.6", "openpyxl==3.1.5"]
 
 [project.scripts]
 mepsx = "mepsx.cli:main"
+meps-x = "mepsx.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
