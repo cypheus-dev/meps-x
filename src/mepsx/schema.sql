@@ -85,6 +85,24 @@ CREATE TABLE IF NOT EXISTS codings (
   PRIMARY KEY (post_id, coder, dimension)
 );
 
+-- One row per (post, coder): model id, codebook hash, prompt version, confidence, justification.
+-- Written by ``mepsx code`` (via coding import). Not a nominal agreement variable.
+CREATE TABLE IF NOT EXISTS coding_meta (
+  post_id TEXT NOT NULL,
+  coder TEXT NOT NULL,
+  model TEXT,
+  codebook_sha256 TEXT,
+  prompt_version TEXT,
+  codebook_version TEXT,
+  coded_at TEXT,
+  temperature REAL,
+  reasoning_effort TEXT,
+  confidence INTEGER,
+  justification TEXT,
+  rt INTEGER,
+  PRIMARY KEY (post_id, coder)
+);
+
 DROP VIEW IF EXISTS v_posts_ep_group;
 CREATE VIEW v_posts_ep_group AS
   SELECT p.post_id, p.author_x_user_id, m.ep_id AS mep_id, m.full_name, m.national_party,

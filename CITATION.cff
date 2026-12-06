@@ -7,7 +7,7 @@ authors:
     given-names: Błażej
     email: blazjus@gmail.com
 version: 0.1.0
-date-released: "2026-12-05"
+date-released: "2026-12-06"
 license: MIT
 repository-code: "https://github.com/cypheus-dev/meps-x"
 keywords:
@@ -20,4 +20,5 @@ abstract: >-
   Toolkit to build a roster of MEPs with EP-group and national-party history from EP Open Data,
   ingest their posts through a pluggable source adapter (reference implementation for the X API v2),
   tag topics with dictionaries, and run a blind hand-coding workflow with inter-coder agreement
-  statistics. Developed with AI assistance (Grok).
+  statistics. An optional xAI (Grok) coder emits labels in the same scheme so they can be compared
+  with human coding. Developed with AI assistance (Grok).

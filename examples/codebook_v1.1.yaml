@@ -1,0 +1,56 @@
+# Machine-readable label scheme for codebook v1.1 (pilot).
+# The prose definitions, rules and examples live in codebook_v1.1.md (Polish).
+# Both files are read at coding time; neither scheme is hard-coded in Python.
+# Slugs match section 8 of the prose codebook. Chapter 10 of that file is not in force.
+# max_labels / exclusive / allow_empty are enforced when validating coder output.
+# annotations are stored with the coding but are not nominal agreement variables.
+version: "v1.1"
+dimensions:
+  stance:
+    title: "Stosunek do UE"
+    values:
+      - euroentuzjazm
+      - europragmatyzm
+      - eurosceptycyzm_miekki
+      - eurosceptycyzm_twardy
+      - neutralny
+      - nie_dotyczy
+  target:
+    title: "Cel krytyki"
+    values: [zasada, praktyka, przyszlosc, brak]
+  frames:
+    title: "Ramy"
+    values: [suwerennosc, tozsamosc, ekonomia, bezpieczenstwo, praworzadnosc, niemcy, inna, brak]
+    max_labels: 2
+    exclusive: [brak]
+  kierunek:
+    title: "Kierunek integracji"
+    values: [poglebianie, status_quo, oslabianie, rozszerzenie, nie_dotyczy]
+  polexit_fn:
+    title: "Funkcja w dyskursie polexitu"
+    values: [oskarzenie, odparcie, postulat, scenariusz, inne]
+    allow_empty: true
+  blame:
+    title: "Przypisanie winy"
+    # The pilot hand sheet has three columns (Wina 1, Wina 2, Wina 3).
+    # Cap the coder at 3 so a coding can sit next to that sheet. `brak` is
+    # exclusive and uses one of the three slots. A post that names a fourth
+    # actor cannot be represented; the model has to choose at most three.
+    values: [bruksela, niemcy, tusk_ko, pis, konfederacja, rosja, inna, brak]
+    max_labels: 3
+    exclusive: [brak]
+  sent_ue:
+    title: "Sentyment wobec UE"
+    values: [pozytywny, negatywny, neutralny, mieszany]
+    allow_empty: true
+  sent_rosja:
+    title: "Sentyment wobec Rosji"
+    values: [pozytywny, negatywny, neutralny, mieszany]
+    allow_empty: true
+annotations:
+  confidence:
+    title: "Pewność (1-3)"
+    values: ["1", "2", "3"]
+  justification:
+    title: "Uzasadnienie"
+    free_text: true
